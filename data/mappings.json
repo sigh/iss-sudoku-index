@@ -1,6 +1,378 @@
 {
-  "generated_at": "2026-12-06T12:45:50.060742+00:00",
+  "generated_at": "2026-12-06T13:38:35.122562+00:00",
   "rows": [
+    {
+      "puzzle_id": "0UqQuRU7Lr4",
+      "puzzle_title": "Blue Jay Way",
+      "video_title": "A \"Straightforward\" Killer Sudoku",
+      "author": "The Guardian",
+      "sources": [
+        "https://sudokupad.app/zotq8hgmqt"
+      ],
+      "date": "2026-12-05",
+      "status": "validated",
+      "constraint_types": [
+        "Cage"
+      ],
+      "search_completed": true,
+      "hit_cap": false,
+      "unique_solution": true,
+      "solutions_found": 1,
+      "expected_solutions": null,
+      "guesses": 0,
+      "solve_ms": 1.6,
+      "iss_size": 607,
+      "iss_url_length": 637,
+      "script_size": 1293
+    },
+    {
+      "puzzle_id": "gvngZuH2nbw",
+      "puzzle_title": "Right Back at You",
+      "video_title": "The Blue Mirror: Sudoku At Its Finest",
+      "author": "Calvinball",
+      "sources": [
+        "https://sudokupad.app/w512atk14p"
+      ],
+      "date": "2026-12-05",
+      "status": "validated",
+      "constraint_types": [
+        "Arrow",
+        "Pair: tentropy",
+        "Pair: same parity"
+      ],
+      "search_completed": true,
+      "hit_cap": false,
+      "unique_solution": true,
+      "solutions_found": 1,
+      "expected_solutions": null,
+      "guesses": 112,
+      "solve_ms": 3.2,
+      "iss_size": 870,
+      "iss_url_length": 916,
+      "script_size": 1968
+    },
+    {
+      "puzzle_id": "sxcHphLzMKs",
+      "puzzle_title": "Whispers of the Heavens",
+      "video_title": "Deceptively Difficult",
+      "author": "starchacer",
+      "sources": [
+        "https://sudokupad.app/wxvv8gu4co"
+      ],
+      "date": "2026-12-04",
+      "status": "validated",
+      "constraint_types": [
+        "AntiKing",
+        "Whisper",
+        "Or",
+        "And",
+        "RegionSumLine",
+        "EqualSum",
+        "WhiteDot",
+        "LittleKiller",
+        "GreaterThan",
+        "Given"
+      ],
+      "search_completed": true,
+      "hit_cap": false,
+      "unique_solution": true,
+      "solutions_found": 1,
+      "expected_solutions": null,
+      "guesses": 697,
+      "solve_ms": 7.9,
+      "iss_size": 544,
+      "iss_url_length": 574,
+      "script_size": 2455
+    },
+    {
+      "puzzle_id": "I2ErrWwA1kM",
+      "puzzle_title": "Spiral Bound",
+      "video_title": "\"Well, That's Clearly Impossible.\"",
+      "author": "Derek LeClair",
+      "sources": [
+        "https://sudokupad.app/gr1ueqmtky"
+      ],
+      "date": "2026-12-04",
+      "status": "too-slow",
+      "constraint_types": [
+        "Var",
+        "Replicate",
+        "ConnectedValues",
+        "ContainAtLeast",
+        "Sum",
+        "WhiteDot",
+        "BlackDot",
+        "NFA: line-turn",
+        "NFA: line-degree",
+        "NFA: line-low-mid-high",
+        "Given"
+      ],
+      "search_completed": false,
+      "hit_cap": true,
+      "unique_solution": null,
+      "solutions_found": 0,
+      "expected_solutions": null,
+      "guesses": 282533,
+      "solve_ms": 6834.4,
+      "iss_size": 11476,
+      "iss_url_length": 11496,
+      "script_size": 6649
+    },
+    {
+      "puzzle_id": "B4RQbsEhhig",
+      "puzzle_title": "Quadvent",
+      "video_title": "The Marvellous Mr Marty Sears Does it Again",
+      "author": "Marty Sears",
+      "sources": [
+        "https://sudokupad.app/dnkc2vq9y5"
+      ],
+      "date": "2026-12-03",
+      "status": "validated",
+      "constraint_types": [
+        "Raw 6x6",
+        "ConnectedValues",
+        "Var",
+        "Replicate",
+        "ContainExact",
+        "NFA: QuadsDistinct",
+        "NFA: QuadRankOrder",
+        "Given"
+      ],
+      "search_completed": true,
+      "hit_cap": false,
+      "unique_solution": true,
+      "solutions_found": 1,
+      "expected_solutions": null,
+      "guesses": 929,
+      "solve_ms": 157.9,
+      "iss_size": 19554,
+      "iss_url_length": 19593,
+      "script_size": 4655
+    },
+    {
+      "puzzle_id": "Kej8NCBtbaU",
+      "puzzle_title": "Out of Nowhere",
+      "video_title": "This Sudoku CHANGES As You Solve It!!",
+      "author": "James Sinclair",
+      "sources": [
+        "https://beta.sudokupad.app/james-sinclair/out-of-nowhere"
+      ],
+      "date": "2026-12-03",
+      "status": "validated",
+      "constraint_types": [
+        "Cage",
+        "Arrow",
+        "Given"
+      ],
+      "search_completed": true,
+      "hit_cap": false,
+      "unique_solution": true,
+      "solutions_found": 1,
+      "expected_solutions": null,
+      "guesses": 0,
+      "solve_ms": 1.2,
+      "iss_size": 318,
+      "iss_url_length": 359,
+      "script_size": 1240
+    },
+    {
+      "puzzle_id": "-WaOdZBxfyg",
+      "puzzle_title": "Around and Back Again",
+      "video_title": "An Approachable Circuit",
+      "author": "Katie Splendor",
+      "sources": [
+        "https://sudokupad.app/7y16djtnp7"
+      ],
+      "date": "2026-12-02",
+      "status": "validated",
+      "constraint_types": [
+        "Palindrome",
+        "BlackDot",
+        "X",
+        "V",
+        "Pair: index 3,4",
+        "Pair: index 3,5",
+        "Pair: index 2,3",
+        "Pair: index 2,5",
+        "Pair: index 2,4",
+        "Pair: index 1,2",
+        "Pair: index 1,3",
+        "Pair: index 1,4",
+        "Pair: index 1,5",
+        "Pair: index 4,5"
+      ],
+      "search_completed": true,
+      "hit_cap": false,
+      "unique_solution": true,
+      "solutions_found": 1,
+      "expected_solutions": null,
+      "guesses": 1,
+      "solve_ms": 1.3,
+      "iss_size": 1029,
+      "iss_url_length": 1097,
+      "script_size": 2621
+    },
+    {
+      "puzzle_id": "Hy_8BBZCFc4",
+      "puzzle_title": "Pole Position Sudoku",
+      "video_title": "Pole Position Sudoku!",
+      "author": "Mr.Menace",
+      "sources": [
+        "https://sudokupad.app/mlzs37l3pq"
+      ],
+      "date": "2026-12-02",
+      "status": "validated",
+      "constraint_types": [
+        "Var",
+        "ValueIndexing",
+        "Given"
+      ],
+      "search_completed": true,
+      "hit_cap": false,
+      "unique_solution": true,
+      "solutions_found": 1,
+      "expected_solutions": null,
+      "guesses": 5,
+      "solve_ms": 1.2,
+      "iss_size": 1346,
+      "iss_url_length": 1379,
+      "script_size": 1396
+    },
+    {
+      "puzzle_id": "NHtd2tPfNW4",
+      "puzzle_title": "On The Way To Organize The Warehouse",
+      "video_title": "On the Approachable Side - of the Warehouse",
+      "author": "lgastako",
+      "sources": [
+        "https://sudokupad.app/0w58mhra60"
+      ],
+      "date": "2026-12-01",
+      "status": "validated",
+      "constraint_types": [
+        "Cage",
+        "WhiteDot"
+      ],
+      "search_completed": true,
+      "hit_cap": false,
+      "unique_solution": true,
+      "solutions_found": 1,
+      "expected_solutions": null,
+      "guesses": 1,
+      "solve_ms": 1.5,
+      "iss_size": 616,
+      "iss_url_length": 641,
+      "script_size": 1485
+    },
+    {
+      "puzzle_id": "2SA5ZzKdMuY",
+      "puzzle_title": "Water Water Islands",
+      "video_title": "Phistomefel Says This Puzzle Is \"Great\"!",
+      "author": "yttrio",
+      "sources": [
+        "https://sudokupad.app/g6htvudzi4"
+      ],
+      "date": "2026-12-01",
+      "status": "too-slow",
+      "constraint_types": [
+        "Var",
+        "Replicate",
+        "ConnectedValues",
+        "Or",
+        "AllDifferent",
+        "Pair: touching-land-cells-are-one-island",
+        "NFA: island-7-size-and-distinct",
+        "NFA: island-6-size-and-distinct",
+        "NFA: island-5-size-and-distinct",
+        "NFA: island-4-size-and-distinct",
+        "NFA: island-3-size-and-distinct",
+        "NFA: island-2-size-and-distinct",
+        "NFA: island-1-size-and-distinct",
+        "NFA: cage-1-value-total",
+        "NFA: cage-2-value-total",
+        "NFA: cage-3-value-total",
+        "NFA: cage-4-value-total",
+        "NFA: cage-5-value-total",
+        "NFA: cage-6-value-total",
+        "NFA: cage-7-value-total",
+        "NFA: cage-8-value-total",
+        "NFA: cage-9-value-total",
+        "Given"
+      ],
+      "search_completed": false,
+      "hit_cap": true,
+      "unique_solution": null,
+      "solutions_found": 0,
+      "expected_solutions": null,
+      "guesses": 3300,
+      "solve_ms": 9014.9,
+      "iss_size": 227107,
+      "iss_url_length": 226739,
+      "script_size": 6294
+    },
+    {
+      "puzzle_id": "AemjX6uC-SQ",
+      "puzzle_title": "Xhaos",
+      "video_title": "It's Chaos, out of Control",
+      "author": "Scott Strosahl",
+      "sources": [
+        "https://sudokupad.app/miv3ga5wzf"
+      ],
+      "date": "2026-11-30",
+      "status": "validated",
+      "constraint_types": [
+        "ChaosConstruction",
+        "NoBoxes",
+        "AllDifferent",
+        "Var",
+        "NFA: XSumRegion",
+        "NFA: XSumTotal",
+        "Given"
+      ],
+      "search_completed": true,
+      "hit_cap": false,
+      "unique_solution": true,
+      "solutions_found": 1,
+      "expected_solutions": null,
+      "guesses": 8836,
+      "solve_ms": 127.2,
+      "iss_size": 4866,
+      "iss_url_length": 4910,
+      "script_size": 4302
+    },
+    {
+      "puzzle_id": "uBpUu2m1tIo",
+      "puzzle_title": "Renban Lies",
+      "video_title": "This Sudoku Tells Devious Lies!!",
+      "author": "Marty Sears and Calvinball",
+      "sources": [
+        "https://sudokupad.app/oyivz93k1k"
+      ],
+      "date": "2026-11-30",
+      "status": "validated",
+      "constraint_types": [
+        "Var",
+        "AllDifferent",
+        "Or",
+        "And",
+        "SameValues",
+        "Sum",
+        "Renban",
+        "Pair: X",
+        "Pair: black dot",
+        "Pair: white dot",
+        "Given"
+      ],
+      "search_completed": true,
+      "hit_cap": false,
+      "unique_solution": true,
+      "solutions_found": 1,
+      "expected_solutions": null,
+      "guesses": 51861,
+      "solve_ms": 457.2,
+      "iss_size": 13543,
+      "iss_url_length": 12597,
+      "script_size": 3954
+    },
     {
       "puzzle_id": "qYz529eL1xo",
       "puzzle_title": "Dots and Darts",
