@@ -3,241 +3,202 @@
 // Video: https://www.youtube.com/watch?v=HAaPG4Qxu9w
 // Source: https://sudokupad.app/x5qynmcg31
 
-// No sudoku digits. Draw a single non-intersecting loop through the centres of
-// some cells, moving orthogonally, passing through every circle. Black circles
-// are turns with a straight cell on each side; white circles are straights with
-// a turn on at least one side. Every orthogonally-connected group of cells the
-// loop does not visit must be connected to the edge of the grid.
-//
-// The board holds the puzzle's own solution-check convention: 1 in every
-// non-turning cell (off the loop, or a straight loop cell) and 2 in every
-// turning cell.
-//
-// Loop model: a per-cell "shape" Var (OFF, straight HORIZ/VERT, or one of four
-// turn corners UL/UR/DL/DR) records which two (or zero) of a cell's four edges
-// the loop uses -- same technique as VCPmKKtMbTc ("Modular Masyu"). Edge
-// agreement between neighbours (Pair) joins matching shapes into loops.
-// ConnectedValues over the on-loop codes gives a *partial* single-loop closure
-// only: sound but incomplete for a loop that is allowed to touch itself. It
-// rejects a fully separate loop fragment, but not a second loop running
-// cell-adjacent to the first without a shared edge.
-//
-// Border connectivity ("every non-loop group reaches the grid edge") reuses
-// the Euler-characteristic corner-weight identity from Ne8IBsQVnjM/Dvu3m3GMM0w
-// ("Killer Cave" / "Fogrotto"): with on-loop cells held to one connected
-// region by the same ConnectedValues above, a non-loop pocket sealed away from
-// the border would be a second enclosed component, so the corner sum -- +1 for
-// a single on-loop cell at a lattice corner, -1 for three, -2 for an on-loop
-// diagonal pair, 0 otherwise (off-grid counted as non-loop) -- must equal
-// exactly 4 (one hole: the outside).
+// Rules:
+// - 12x12 grid with no Sudoku rules. Draw a single non-intersecting orthogonal
+//   loop through the centers of some cells passing through every circle.
+// - Black circles (Masyu): the loop turns on each black circle and travels
+//   straight through both adjacent cells along the loop.
+// - White circles (Masyu): the loop travels straight through each white circle
+//   and turns in at least one of the two adjacent cells along the loop.
+// - Cave rule: all orthogonally connected groups of non-loop cells must be
+//   connected to the edge of the grid.
+// - Board values match the source check convention: 1 = non-loop, 2 = loop
+//   turn, 3 = straight loop cell.
 
-const OFF = 1, HORIZ = 2, VERT = 3, UL = 4, UR = 5, DL = 6, DR = 7;
-const ON_CODES = [HORIZ, VERT, UL, UR, DL, DR];
-const ALL_SHAPES = [OFF, ...ON_CODES];
-const TURN_CODES = [UL, UR, DL, DR];
-const NONTURN_CODES = [OFF, HORIZ, VERT];
-const usesUp = s => s === VERT || s === UL || s === UR;
-const usesDown = s => s === VERT || s === DL || s === DR;
-const usesLeft = s => s === HORIZ || s === UL || s === DL;
-const usesRight = s => s === HORIZ || s === UR || s === DR;
-const isTurn = s => TURN_CODES.includes(s);
+const OFF = 1;
+const ON = 2;
+const TURN = 2;
+const STRAIGHT = 3;
 
-const SIDE = 12;
-// Widened alphabet: shape codes need 1-7, the corner-weight identity below
-// needs 0-3, and the board only ever holds 1 or 2. 0-7 covers all three on
-// one shared value range. Pass the Shape constraint itself to cellGraph --
-// a bare "12x12" dims string would default back to a 12-value Sudoku-style
-// geometry and silently drop this widened range.
-const shapeConstraint = new Shape(SIDE + 'x' + SIDE, '0-7', 'Raw');
-const graph = cellGraph(shapeConstraint);
-const geometry = graph.gridGeometry();
-const gridCells = graph.cells();
-const shape = graph.makeOverlay('VS');
-const shapeCell = cell => shape.at(cell);
-const shapeVar = shape.toVar('shape');
+const shape = new Shape('12x12', '1-3', 'Raw');
+const graph = cellGraph(shape);
 
-// Black (turn) and white (straight) circle positions, from the drawn filled
-// circles (black-filled vs white-filled-with-black-border). Rows/columns
-// above 9 need makeCellId (the grid is 12 wide, so plain R#C# text would
-// misparse columns/rows 10-12).
-const BLACK = [
-  [2, 2], [2, 4], [2, 8], [2, 10], [6, 2], [8, 3], [10, 9], [11, 6], [11, 8],
-].map(([r, c]) => makeCellId(r, c));
-const WHITE = [
-  [4, 7], [5, 6], [5, 11], [7, 11], [8, 9], [10, 3], [10, 11],
-].map(([r, c]) => makeCellId(r, c));
-
-const DIRS = ['up', 'down', 'left', 'right'];
-const usesDir = { up: usesUp, down: usesDown, left: usesLeft, right: usesRight };
-const dirStep = { up: [-1, 0], down: [1, 0], left: [0, -1], right: [0, 1] };
-const presentDirs = cell => DIRS.filter(d => graph.step(cell, ...dirStep[d]));
-
-// --- Shape domains: an edge code may only be used where the neighbour exists.
-// A uniform Replicate excludes the corner-weight sentinel value 0 from every
-// shape cell; only the perimeter (44 cells) then needs a further, narrower
-// Given for the edge(s) it has no neighbour across.
-const shapeBaseDomain = shape.makeReplicate(new Given(shape.cells()[0], ...ALL_SHAPES));
-const shapeBoundaryDomains = gridCells.flatMap(cell => {
+// Expanded 23x23 loop layer: (2r-1, 2c-1) are cells, (2r-1, 2c) and (2r, 2c-1)
+// are horizontal/vertical edges between cells, and (2r, 2c) are corners (OFF).
+// ConnectedValues on ON proves the 2-regular edge graph is a single loop even
+// when strands run side by side.
+const loopLayer = cellGraph('23x23~2~Raw').makeOverlay('VL');
+const loopVar = loopLayer.toVar('loop');
+const loopNode = (row, col) => loopVar.cell(row, col);
+const cellNode = (cell) => {
   const { row, col } = parseCellId(cell);
-  const disallowed = ALL_SHAPES.filter(s =>
-    (row === 1 && usesUp(s)) || (row === SIDE && usesDown(s)) ||
-    (col === 1 && usesLeft(s)) || (col === SIDE && usesRight(s)));
-  if (!disallowed.length) return [];
-  return [new Given(shapeCell(cell), ...ALL_SHAPES.filter(s => !disallowed.includes(s)))];
-});
-
-// Every circle is on the loop: white circles are straight, black circles turn.
-const circleDomains = [
-  ...WHITE.map(cell => new Given(shapeCell(cell), HORIZ, VERT)),
-  ...BLACK.map(cell => new Given(shapeCell(cell), ...TURN_CODES)),
-];
-
-// --- Edge agreement: neighbours must agree on the shared edge -- one cell
-// uses the edge towards the other iff the other uses it back.
-const edgeAgreeKey = (toB, toA) =>
-  Pair.fnToKey((a, b) => toB(a) === toA(b), geometry);
-const edgeAgreeRightKey = edgeAgreeKey(usesRight, usesLeft);
-const edgeAgreeDownKey = edgeAgreeKey(usesDown, usesUp);
-const edgeAgreementConstraints = [
-  shape.makeReplicate(
-    [new Pair(edgeAgreeRightKey, 'edge-h', shapeCell('R1C1'), shapeCell('R1C2'))],
-    shape.at(gridCells.filter(cell => graph.step(cell, 0, 1)))),
-  shape.makeReplicate(
-    [new Pair(edgeAgreeDownKey, 'edge-v', shapeCell('R1C1'), shapeCell('R2C1'))],
-    shape.at(gridCells.filter(cell => graph.step(cell, 1, 0)))),
-];
-
-// --- Black circle: must turn, and go straight through the cell on each side
-// (the neighbour in each used direction continues in the same axis).
-function blackMachine(dirs) {
-  return NFA.encodeSpec({
-    startState: { phase: 'shape' },
-    transition: (state, value) => {
-      if (state.phase === 'done') return { phase: 'done' };   // absorb extra symbols
-      if (state.phase === 'shape') {
-        if (!isTurn(value)) return undefined;
-        return { phase: 'dir', idx: 0, shapeVal: value };
-      }
-      const dir = dirs[state.idx];
-      if (usesDir[dir](state.shapeVal)) {
-        const axis = (dir === 'up' || dir === 'down') ? VERT : HORIZ;
-        if (value !== axis) return undefined;
-      }
-      const idx = state.idx + 1;
-      return idx < dirs.length ? { phase: 'dir', idx, shapeVal: state.shapeVal } : { phase: 'done' };
-    },
-    accept: (state) => state.phase === 'done',
-  }, geometry);
-}
-const blackRules = BLACK.map(cell => {
-  const dirs = presentDirs(cell);
-  const neighbourShapes = dirs.map(d => shapeCell(graph.step(cell, ...dirStep[d])));
-  return new NFA(blackMachine(dirs), 'black-straight-sides', shapeCell(cell), ...neighbourShapes);
-});
-
-// --- White circle: must go straight, and turn on at least one side.
-function whiteMachine(dirs) {
-  return NFA.encodeSpec({
-    startState: { phase: 'shape' },
-    transition: (state, value) => {
-      if (state.phase === 'done') return { phase: 'done' };   // absorb extra symbols
-      if (state.phase === 'shape') {
-        if (value !== HORIZ && value !== VERT) return undefined;
-        return { phase: 'dir', idx: 0, shapeVal: value, sawTurn: false };
-      }
-      const dir = dirs[state.idx];
-      const used = usesDir[dir](state.shapeVal);
-      const sawTurn = state.sawTurn || (used && isTurn(value));
-      const idx = state.idx + 1;
-      if (idx < dirs.length) return { phase: 'dir', idx, shapeVal: state.shapeVal, sawTurn };
-      return sawTurn ? { phase: 'done' } : undefined;
-    },
-    accept: (state) => state.phase === 'done',
-  }, geometry);
-}
-const whiteRules = WHITE.map(cell => {
-  const dirs = presentDirs(cell);
-  const neighbourShapes = dirs.map(d => shapeCell(graph.step(cell, ...dirStep[d])));
-  return new NFA(whiteMachine(dirs), 'white-turn-side', shapeCell(cell), ...neighbourShapes);
-});
-
-// Single connected on-loop region -- see the header comment for what this
-// does and does not close.
-const loopConnected = new ConnectedValues('VS', ON_CODES);
-
-// --- Board = solution-check convention: 1 for a non-turning cell (off-loop or
-// straight), 2 for a turning cell.
-const boardDomains = graph.makeReplicate(new Given(gridCells[0], 1, 2));
-const boardTurnLink = gridCells.map(cell => new Or([
-  new And([new Given(shapeCell(cell), ...NONTURN_CODES), new Given(cell, 1)]),
-  new And([new Given(shapeCell(cell), ...TURN_CODES), new Given(cell, 2)]),
-]));
-
-// --- Border connectivity: every non-loop group reaches the grid edge -------
-// Euler-characteristic corner-weight identity (Ne8IBsQVnjM / Dvu3m3GMM0w),
-// reused unchanged in structure: a lattice corner's weight comes from the
-// on-loop/non-loop pattern of its four surrounding cells (off-grid counted as
-// non-loop). With the on-loop cells already held to one connected region
-// (loopConnected above), summing every corner's weight to exactly 4 forces
-// zero enclosed non-loop components -- i.e. every non-loop group reaches the
-// border.
-const CORNER_OFFSET = 2;    // weights are -2..+1; cells hold weight + offset
-const corners = new Var('E', 'border corner weight', (SIDE + 1) + 'x' + (SIDE + 1));
-const outside = new Var('O', 'off-grid cell', 1);
-const outsideCell = outside.cell(1);
-
-const cornerWeightMachine = NFA.encodeSpec({
-  startState: { seen: [] },
-  transition: (state, value) => {
-    if (state.done === true) return undefined;   // the weight cell is last
-    if (state.seen.length < 4) {
-      if (!ALL_SHAPES.includes(value)) return undefined;
-      return { seen: [...state.seen, value] };
-    }
-    const [tl, tr, bl, br] = state.seen.map(v => v === OFF ? 0 : 1);
-    const count = tl + tr + bl + br;
-    const diagonal = (tl && br) || (tr && bl);
-    const weight = count === 1 ? 1
-      : count === 3 ? -1
-        : (count === 2 && diagonal) ? -2 : 0;
-    return value === weight + CORNER_OFFSET ? { done: true } : undefined;
-  },
-  accept: (state) => state.done === true,
-}, geometry);
-
-// Lattice corner (r, c) for r, c in 1..SIDE+1 sits above-left of grid cell RrCc.
-const latticeIndices = Array.from({ length: SIDE + 1 }, (_, i) => i + 1);
-const cornerAt = (r, c) => {
-  const inGrid = (row, col) => row >= 1 && row <= SIDE && col >= 1 && col <= SIDE;
-  const window = [[r - 1, c - 1], [r - 1, c], [r, c - 1], [r, c]].map(
-    ([row, col]) => inGrid(row, col)
-      ? shapeVar.cell(row, col) : outsideCell);
-  return {
-    cell: corners.cell(r, c),
-    rule: new NFA(cornerWeightMachine, 'border-corner-weight',
-      ...window, corners.cell(r, c)),
-  };
+  return loopNode(2 * row - 1, 2 * col - 1);
 };
-const cornerRules = latticeIndices.flatMap(
-  r => latticeIndices.map(c => cornerAt(r, c)));
-const noEnclosedNonLoop = new Sum(
-  4 + CORNER_OFFSET * cornerRules.length, ...cornerRules.map(c => c.cell));
+
+// 14x14 border-padded non-loop layer: the 1-cell outer ring is pinned OFF, and
+// interior (r+1, c+1) mirrors VL's cell node. ConnectedValues on OFF holds iff
+// every non-loop component reaches the edge of the 12x12 grid.
+const caveLayer = cellGraph('14x14~2~Raw').makeOverlay('VO');
+const caveVar = caveLayer.toVar('cave');
+const caveNode = (cell) => {
+  const { row, col } = parseCellId(cell);
+  return caveVar.cell(row + 1, col + 1);
+};
+
+// Per-cell degree and board-value NFA over 3 segments:
+// [boardCell, VL_cellNode], horizEdges (1..2), vertEdges (1..2).
+// OFF -> node OFF, 0 horiz, 0 vert;
+// TURN -> node ON, 1 horiz, 1 vert;
+// STRAIGHT -> node ON, (2 horiz, 0 vert) or (0 horiz, 2 vert).
+const cellDegreeSpec = NFA.encodeSpec({
+  startState: { phase: 'cell', kind: null, h: 0, v: 0 },
+  transition: ({ phase, kind, h, v }, val) => {
+    if (val === SEGMENT_BREAK) {
+      if (phase === 'node_done') return { phase: 'horiz', kind, h: 0, v: 0 };
+      if (phase === 'horiz') {
+        if (kind === TURN && h !== 1) return undefined;
+        if (kind === STRAIGHT && h === 1) return undefined;
+        return { phase: 'vert', kind, h, v: 0 };
+      }
+      return undefined;
+    }
+    if (phase === 'cell') {
+      return { phase: 'node', kind: val, h: 0, v: 0 };
+    }
+    if (phase === 'node') {
+      const expected = kind === OFF ? OFF : ON;
+      return val === expected ? { phase: 'node_done', kind, h: 0, v: 0 } : undefined;
+    }
+    if (val !== OFF && val !== ON) return undefined;
+    const used = val === ON ? 1 : 0;
+    if (phase === 'horiz') {
+      const nh = h + used;
+      if (kind === OFF && nh > 0) return undefined;
+      if (kind === TURN && nh > 1) return undefined;
+      if (nh > 2) return undefined;
+      return { phase: 'horiz', kind, h: nh, v: 0 };
+    }
+    if (phase === 'vert') {
+      const nv = v + used;
+      if (kind === OFF && nv > 0) return undefined;
+      if (kind === TURN && nv > 1) return undefined;
+      if (kind === STRAIGHT && h === 2 && nv > 0) return undefined;
+      if (nv > 2) return undefined;
+      return { phase: 'vert', kind, h, v: nv };
+    }
+    return undefined;
+  },
+  accept: ({ phase, kind, h, v }) => {
+    if (phase !== 'vert') return false;
+    if (kind === OFF) return h === 0 && v === 0;
+    if (kind === TURN) return h === 1 && v === 1;
+    return (h === 2 && v === 0) || (h === 0 && v === 2);
+  },
+}, shape, { multiSegment: true });
+
+const cellDegrees = graph.cells().map(cell => {
+  const { row, col } = parseCellId(cell);
+  const r = 2 * row - 1;
+  const c = 2 * col - 1;
+  const horizEdges = [
+    col > 1 ? loopNode(r, c - 1) : null,
+    col < 12 ? loopNode(r, c + 1) : null,
+  ].filter(Boolean);
+  const vertEdges = [
+    row > 1 ? loopNode(r - 1, c) : null,
+    row < 12 ? loopNode(r + 1, c) : null,
+  ].filter(Boolean);
+  return new NFA(cellDegreeSpec, 'cell-degree', [cell, cellNode(cell)], horizEdges, vertEdges);
+});
+
+const loopCornerCells = Array.from({ length: 11 }, (_, i) => 2 * (i + 1)).flatMap(r =>
+  Array.from({ length: 11 }, (_, j) => 2 * (j + 1)).map(c => loopNode(r, c)));
+
+const caveBorderCells = Array.from({ length: 14 }, (_, i) => i + 1).flatMap(r =>
+  Array.from({ length: 14 }, (_, j) => j + 1)
+    .filter(c => r === 1 || r === 14 || c === 1 || c === 14)
+    .map(c => caveVar.cell(r, c)));
+
+const caveSync = graph.cells().map(cell =>
+  new SameValues(2, cellNode(cell), caveNode(cell)));
+
+// Black circles from the 9 solid black circular underlays.
+const BLACK_CIRCLES = [
+  [2, 2], [2, 4], [2, 8], [2, 10],
+  [6, 2], [8, 3], [10, 9], [11, 6], [11, 8],
+];
+
+// If a black circle exits along edge1, the next edge in that direction must
+// also be ON so the adjacent loop cell goes straight through.
+const continueStraightKey = Pair.fnToKey((a, b) => a === OFF || b === ON, shape);
+const DIRS = [[-1, 0], [1, 0], [0, -1], [0, 1]];
+
+const blackCircleConstraints = BLACK_CIRCLES.flatMap(([row, col]) => [
+  new Given(makeCellId(row, col), TURN),
+  ...DIRS.flatMap(([dr, dc]) => {
+    const r1 = row + dr;
+    const c1 = col + dc;
+    if (r1 < 1 || r1 > 12 || c1 < 1 || c1 > 12) return [];
+    const edge1 = loopNode(2 * row - 1 + dr, 2 * col - 1 + dc);
+    const r2 = row + 2 * dr;
+    const c2 = col + 2 * dc;
+    if (r2 < 1 || r2 > 12 || c2 < 1 || c2 > 12) return [new Given(edge1, OFF)];
+    const edge2 = loopNode(2 * row - 1 + 3 * dr, 2 * col - 1 + 3 * dc);
+    return [new Pair(continueStraightKey, 'black-straight', edge1, edge2)];
+  }),
+]);
+
+// White circles from the 7 black-bordered white circular underlays (all interior).
+const WHITE_CIRCLES = [
+  [4, 7], [5, 6], [5, 11], [7, 11], [8, 9], [10, 3], [10, 11],
+];
+
+// Reads [eastEdge, left, right, up, down] at an interior STRAIGHT white circle:
+// eastEdge ON => horizontal (left or right must TURN);
+// eastEdge OFF => vertical (up or down must TURN).
+const whiteTurnSpec = NFA.encodeSpec({
+  startState: { step: 0, dir: null, turned: false },
+  transition: ({ step, dir, turned }, val) => {
+    if (step === 0) {
+      if (val !== OFF && val !== ON) return undefined;
+      return { step: 1, dir: val === ON ? 'H' : 'V', turned: false };
+    }
+    if (step <= 2) {
+      return { step: step + 1, dir, turned: turned || (dir === 'H' && val === TURN) };
+    }
+    if (step <= 4) {
+      return { step: step + 1, dir, turned: turned || (dir === 'V' && val === TURN) };
+    }
+    return undefined;
+  },
+  accept: ({ step, turned }) => step === 5 && turned,
+}, shape);
+
+const whiteCircleConstraints = WHITE_CIRCLES.flatMap(([row, col]) => [
+  new Given(makeCellId(row, col), STRAIGHT),
+  new NFA(
+    whiteTurnSpec,
+    'white-turn',
+    loopNode(2 * row - 1, 2 * col),
+    makeCellId(row, col - 1),
+    makeCellId(row, col + 1),
+    makeCellId(row - 1, col),
+    makeCellId(row + 1, col),
+  ),
+]);
 
 return [
-  shapeConstraint,
-  boardDomains,
-  shapeVar,
-  shapeBaseDomain,
-  ...shapeBoundaryDomains,
-  ...circleDomains,
-  ...edgeAgreementConstraints,
-  ...blackRules,
-  ...whiteRules,
-  loopConnected,
-  ...boardTurnLink,
-  corners,
-  outside,
-  new Given(outsideCell, OFF),
-  ...cornerRules.map(c => c.rule),
-  noEnclosedNonLoop,
+  shape,
+  loopVar,
+  loopLayer.makeReplicate(new Given(loopNode(1, 1), OFF, ON)),
+  caveVar,
+  caveLayer.makeReplicate(new Given(caveVar.cell(1, 1), OFF, ON)),
+  loopLayer.makeReplicate(new Given(loopNode(1, 1), OFF), loopCornerCells),
+  ...cellDegrees,
+  new ConnectedValues('VL', ON),
+  caveLayer.makeReplicate(new Given(caveVar.cell(1, 1), OFF), caveBorderCells),
+  ...caveSync,
+  new ConnectedValues('VO', OFF),
+  ...blackCircleConstraints,
+  ...whiteCircleConstraints,
 ];

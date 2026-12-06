@@ -3,239 +3,262 @@
 // Video: https://www.youtube.com/watch?v=cmvpFxLANoQ
 // Source: https://app.crackingthecryptic.com/sudoku/LLTqgTJ682
 
-// Six independent 6x6 Sudoku grids, one per drawn vignette (top-left,
-// top-middle, top-right, bottom-left, bottom-middle, bottom-right; labelled
-// A-F below). Grid A is the real ISS grid; grids B-F are
-// modelled as Var overlays sharing grid A's row/column/box shape, each with
-// its own explicit row/column/box AllDifferent groups (Var cells are not
-// auto-grouped). Every grid also carries its own doubler-flag overlay
-// (values 1 = ordinary, 2 = Doubler): one flag of 2 per row/column/box
-// (flag sum 7 = five 1s + one 2). The rules text does not require the six
-// Doubler cells within a grid to hold distinct digits, so that is not
-// encoded. Every value-reading clue (dots, XV, arrows, renban, whisper,
-// cages) scans grid-digit/flag pairs and uses digit * flag as the cell's
-// effective value; row/column/box Sudoku uses the plain digit.
+// Six 6x6 Sudokus (digits 1-6, 2x3 boxes) laid out in a 2x3 arrangement on a
+// 15x22 canvas with 1-cell decorative grey borders (pinned to 0).
+// Each grid has one doubler per row, column, and 2x3 box; a doubler counts for
+// twice its digit in clues. Across the six grids, no two puzzles place a
+// doubler in the same relative cell (hence by pigeonhole every relative cell
+// holds a doubler in exactly one of the six grids).
+// Variants by grid (no negative constraints):
+//   Grid 1 (TL): Kropki white (diff 1) and black (1:2 ratio) dots.
+//   Grid 2 (TM): XV clues (V sums to 5, X sums to 10).
+//   Grid 3 (TR): Arrows (arm sums to bulb).
+//   Grid 4 (BL): Renban lines (distinct consecutive effective values).
+//   Grid 5 (BM): German Whispers lines (adjacent effective values differ >= 5).
+//   Grid 6 (BR): Killer cages (effective values sum to total; digits distinct,
+//                effective values may repeat per the rules' 4 + doubled-2 = 8
+//                example, and each cage lies inside one row or column).
 
-const graph = cellGraph('6x6');
-const LETTERS = ['A', 'B', 'C', 'D', 'E', 'F'];
-const digitGrid = { A: graph };
-for (const L of ['B', 'C', 'D', 'E', 'F']) digitGrid[L] = graph.makeOverlay('V' + L);
-const flagGrid = {};
-for (const L of LETTERS) flagGrid[L] = digitGrid[L].makeOverlay('V' + L + 'X');
+const shape = new Shape('15x22', '0-6', 'Raw');
+const g6 = cellGraph('6x6');
 
-// Local-coordinate cell in grid L, and its paired doubler flag.
-const cellAt = (L, r, c) => {
-  const base = makeCellId(r, c);
-  return L === 'A' ? base : digitGrid[L].at(base);
-};
-const flagAt = (L, r, c) => flagGrid[L].at(cellAt(L, r, c));
-const interleave = (L, coords) => coords.flatMap(([r, c]) => [cellAt(L, r, c), flagAt(L, r, c)]);
+// Origins [row0, col0] (1-indexed canvas coords) and doubler-flag overlays
+// (value 1 = normal cell, 2 = doubler) for the six 6x6 sub-grids.
+const GRIDS = [
+  { origin: [2, 2], prefix: 'VA', label: 'kropki doublers' },
+  { origin: [2, 9], prefix: 'VB', label: 'xv doublers' },
+  { origin: [2, 16], prefix: 'VC', label: 'arrow doublers' },
+  { origin: [9, 2], prefix: 'VD', label: 'renban doublers' },
+  { origin: [9, 9], prefix: 'VE', label: 'whisper doublers' },
+  { origin: [9, 16], prefix: 'VF', label: 'killer doublers' },
+];
+const overlays = GRIDS.map(({ prefix }) => g6.makeOverlay(prefix));
 
-// A two-cell scan accepting when the effective values meet a predicate.
-const effectivePairSpec = predicate => NFA.encodeSpec({
-  startState: { phase: 'first-digit' },
-  transition: (state, value) => {
-    if (state.phase === 'first-digit') return { phase: 'first-flag', digit: value };
-    if (state.phase === 'first-flag') {
-      if (value !== 1 && value !== 2) return undefined;
-      return { phase: 'second-digit', first: state.digit * value };
-    }
-    if (state.phase === 'second-digit') return { phase: 'second-flag', first: state.first, digit: value };
-    if (state.phase === 'second-flag') {
-      if (value !== 1 && value !== 2) return undefined;
-      return predicate(state.first, state.digit * value) ? { phase: 'done' } : undefined;
+const gridCell = (g, r, c) =>
+  makeCellId(GRIDS[g].origin[0] + r - 1, GRIDS[g].origin[1] + c - 1);
+const flagCell = (g, r, c) => overlays[g].at(makeCellId(r, c));
+const withFlags = (g, coords) =>
+  coords.flatMap(([r, c]) => [gridCell(g, r, c), flagCell(g, r, c)]);
+
+const inAnyGrid = (r, c) => GRIDS.some(({ origin: [r0, c0] }) =>
+  r >= r0 && r < r0 + 6 && c >= c0 && c < c0 + 6);
+
+// Pin the 114 decorative grey border/separator cells to 0.
+const canvasGraph = cellGraph(shape);
+const borderCells = canvasGraph.cells().filter(cell => {
+  const { row, col } = parseCellId(cell);
+  return !inAnyGrid(row, col);
+});
+const borderPins = new Replicate(
+  [new Given(borderCells[0], 0)],
+  Replicate.encodeTargetCells(borderCells, borderCells[0], canvasGraph),
+  borderCells[0],
+);
+
+// Normal 6x6 Sudoku houses (rows, columns, 2x3 boxes) for all six grids;
+// ContainExact('1_2_3_4_5_6', ...) also excludes 0 from playable cells.
+const localHouses = g6.rowsColumnsBoxes();
+const sudokuHouses = GRIDS.flatMap(({ origin: [r0, c0] }) =>
+  localHouses.map(house => new ContainExact(
+    '1_2_3_4_5_6',
+    ...house.map(cell => {
+      const { row, col } = parseCellId(cell);
+      return makeCellId(r0 + row - 1, c0 + col - 1);
+    }),
+  )),
+);
+
+// Doubler overlays: each cell holds 1 (normal) or 2 (doubler).
+const doublerVars = GRIDS.map(({ label }, i) => overlays[i].toVar(label));
+const doublerDomains = overlays.map(ov =>
+  ov.makeReplicate(new Given(ov.at('R1C1'), 1, 2)),
+);
+
+// One doubler per row, column, and 2x3 box in each grid: sum of six {1,2}
+// flags equals 7 iff exactly one cell is 2.
+const doublerHouseSums = overlays.flatMap(ov =>
+  localHouses.map(house => new Sum(7, ...ov.at(house))),
+);
+
+// Rule 4: across the six grids, no two puzzles share a doubler position
+// (6 grids x 6 doublers = 36 positions => exactly one 2 per local cell).
+const crossGridDoublers = g6.cells().map(cell =>
+  new Sum(7, ...overlays.map(ov => ov.at(cell))),
+);
+
+// Pairwise effective-value NFA over [d1, f1, d2, f2].
+// Phases: d1 -> f1 (records v1 = d1*f1) -> d2 -> f2 (checks pred(v1, d2*f2)) -> done.
+const pairEffSpec = (pred) => NFA.encodeSpec({
+  startState: { phase: 'd1', v1: 0, d: 0 },
+  transition: ({ phase, v1, d }, val) => {
+    if (phase === 'd1') return val >= 1 && val <= 6 ? { phase: 'f1', v1: 0, d: val } : undefined;
+    if (phase === 'f1') return val === 1 || val === 2 ? { phase: 'd2', v1: d * val, d: 0 } : undefined;
+    if (phase === 'd2') return val >= 1 && val <= 6 ? { phase: 'f2', v1, d: val } : undefined;
+    if (phase === 'f2') {
+      if (val !== 1 && val !== 2) return undefined;
+      return pred(v1, d * val) ? { phase: 'done', v1: 0, d: 0 } : undefined;
     }
     return undefined;
   },
-  accept: state => state.phase === 'done',
-}, 6);
+  accept: ({ phase }) => phase === 'done',
+}, shape);
 
-// Renban of exactly n cells: n distinct effective values forming one
-// consecutive run, any order.
-const renbanSpec = n => NFA.encodeSpec({
-  startState: { phase: 'digit', values: [] },
-  transition: (state, value) => {
-    if (state.phase === 'digit') return { phase: 'flag', digit: value, values: state.values };
-    if (value !== 1 && value !== 2) return undefined;
-    const effective = state.digit * value;
-    if (state.values.includes(effective)) return undefined;
-    const values = [...state.values, effective].sort((a, b) => a - b);
-    if (values.length > n || values.at(-1) - values[0] >= n) return undefined;
-    return { phase: 'digit', values };
-  },
-  accept: state => state.phase === 'digit'
-    && state.values.length === n && state.values.at(-1) - state.values[0] === n - 1,
-  maxDepth: 2 * n,
-}, 6);
-
-// German Whisper: consecutive cells in list order differ by >= threshold,
-// on effective values (any line length).
-const whisperChainSpec = threshold => NFA.encodeSpec({
-  startState: { phase: 'digit', prev: null },
-  transition: (state, value) => {
-    if (state.phase === 'digit') return { phase: 'flag', digit: value, prev: state.prev };
-    if (value !== 1 && value !== 2) return undefined;
-    const effective = state.digit * value;
-    if (state.prev !== null && Math.abs(effective - state.prev) < threshold) return undefined;
-    return { phase: 'digit', prev: effective };
-  },
-  accept: state => state.phase === 'digit',
-}, 6);
-
-// Arrow: bulb effective value equals the sum of the arm cells' effective
-// values (any arm length).
+// Arrow effective-value NFA over [bulbD, bulbF, arm1D, arm1F, ...].
+// Reads bulb effective value into rem, then subtracts each arm cell's effective
+// value; accepts when rem reaches 0 after the final arm flag.
 const arrowSpec = NFA.encodeSpec({
-  startState: { phase: 'bulb-digit' },
-  transition: (state, value) => {
-    if (state.phase === 'bulb-digit') return { phase: 'bulb-flag', digit: value };
-    if (state.phase === 'bulb-flag') {
-      if (value !== 1 && value !== 2) return undefined;
-      return { phase: 'arm-digit', target: state.digit * value, sum: 0 };
+  startState: { phase: 'bulbD', rem: 0, d: 0 },
+  transition: ({ phase, rem, d }, val) => {
+    if (phase === 'bulbD') return val >= 1 && val <= 6 ? { phase: 'bulbF', rem: 0, d: val } : undefined;
+    if (phase === 'bulbF') return val === 1 || val === 2 ? { phase: 'armD', rem: d * val, d: 0 } : undefined;
+    if (phase === 'armD') return val >= 1 && val <= 6 && val <= rem ? { phase: 'armF', rem, d: val } : undefined;
+    if (phase === 'armF') {
+      if (val !== 1 && val !== 2) return undefined;
+      const nextRem = rem - d * val;
+      return nextRem >= 0 ? { phase: 'armD', rem: nextRem, d: 0 } : undefined;
     }
-    if (state.phase === 'arm-digit') {
-      return { phase: 'arm-flag', digit: value, target: state.target, sum: state.sum };
+    return undefined;
+  },
+  accept: ({ phase, rem }) => phase === 'armD' && rem === 0,
+}, shape);
+
+// Killer-cage effective-sum NFA over [d1, f1, ...]; counts down from total to 0.
+const cageSumSpec = (total) => NFA.encodeSpec({
+  startState: { phase: 'd', rem: total, d: 0 },
+  transition: ({ phase, rem, d }, val) => {
+    if (phase === 'd') return val >= 1 && val <= 6 && val <= rem ? { phase: 'f', rem, d: val } : undefined;
+    if (phase === 'f') {
+      if (val !== 1 && val !== 2) return undefined;
+      const nextRem = rem - d * val;
+      return nextRem >= 0 ? { phase: 'd', rem: nextRem, d: 0 } : undefined;
     }
-    if (value !== 1 && value !== 2) return undefined;
-    const sum = state.sum + state.digit * value;
-    if (sum > state.target) return undefined;
-    return { phase: 'arm-digit', target: state.target, sum };
+    return undefined;
   },
-  accept: state => state.phase === 'arm-digit' && state.sum === state.target,
-}, 6);
+  accept: ({ phase, rem }) => phase === 'd' && rem === 0,
+}, shape);
 
-// Killer cage: effective values sum to the total (distinctness of the
-// underlying digits is a separate AllDifferent, not part of this scan).
-const effectiveCageSpec = target => NFA.encodeSpec({
-  startState: { phase: 'digit', sum: 0 },
-  transition: (state, value) => {
-    if (state.phase === 'digit') return { phase: 'flag', digit: value, sum: state.sum };
-    if (value !== 1 && value !== 2) return undefined;
-    const sum = state.sum + state.digit * value;
-    return sum <= target ? { phase: 'digit', sum } : undefined;
+// Renban effective-value NFA over [d1, f1, ..., dL, fL].
+// Tracks seen effective values (bitmask), count, min, and max; rejects duplicate
+// effective values or spans >= len, accepting when all len values are distinct
+// and consecutive.
+const renbanEffSpec = (len) => NFA.encodeSpec({
+  startState: { phase: 'd', mask: 0, count: 0, min: 99, max: 0, d: 0 },
+  transition: ({ phase, mask, count, min, max, d }, val) => {
+    if (phase === 'd') return val >= 1 && val <= 6 ? { phase: 'f', mask, count, min, max, d: val } : undefined;
+    if (phase === 'f') {
+      if (val !== 1 && val !== 2) return undefined;
+      const eff = d * val;
+      const bit = 1 << eff;
+      if ((mask & bit) !== 0) return undefined;
+      const nextMin = Math.min(min, eff);
+      const nextMax = Math.max(max, eff);
+      const nextCount = count + 1;
+      if (nextMax - nextMin >= len || nextCount > len) return undefined;
+      return { phase: 'd', mask: mask | bit, count: nextCount, min: nextMin, max: nextMax, d: 0 };
+    }
+    return undefined;
   },
-  accept: state => state.phase === 'digit' && state.sum === target,
-}, 6);
+  accept: ({ phase, count, min, max }) => phase === 'd' && count === len && max - min === len - 1,
+}, shape);
 
-// Per-grid Sudoku scaffolding: digit and doubler Var registration, flag
-// domain {1,2}, and one flag of 2 per row/column/box. Grids B-F additionally
-// need their own row/column/box AllDifferent groups (grid A gets them for
-// free from Shape/graph).
-const perGridScaffolding = LETTERS.flatMap(L => {
-  const dGrid = digitGrid[L];
-  const fGrid = flagGrid[L];
-  const cells = dGrid.cells();
-  return [
-    ...(L === 'A' ? [] : [dGrid.toVar(`grid ${L} digits`)]),
-    fGrid.toVar(`doubler flags ${L}`),
-    fGrid.makeReplicate(new Given(fGrid.at(cells[0]), 1, 2), fGrid.at(cells)),
-    ...dGrid.rowsColumnsBoxes().map(group => new Sum(7, ...fGrid.at(group))),
-    ...(L === 'A' ? [] : dGrid.rowsColumnsBoxes().map(group => new AllDifferent(...group))),
-  ];
-});
-
-// No two grids double the same local position: with six doublers per grid
-// (36 total) and 36 positions, "no position doubled twice" forces exactly
-// one doubler per position, i.e. the six flags at each position sum to
-// 6 + 1 = 7 (five grids ordinary at 1, one grid doubled at 2).
-const noSharedDoublers = [];
-for (let r = 1; r <= 6; r++) {
-  for (let c = 1; c <= 6; c++) {
-    noSharedDoublers.push(new Sum(7, ...LETTERS.map(L => flagAt(L, r, c))));
-  }
-}
-
-// Top-left grid (A): Kropki dots, provenance: the black/white edge overlays.
-const blackDots = [[[3, 6], [3, 7]], [[2, 2], [3, 2]], [[5, 2], [6, 2]], [[7, 2], [7, 3]]]
-  .map(([[r1, c1], [r2, c2]]) => [r1 - 1, c1 - 1, r2 - 1, c2 - 1]);
-const whiteDots = [
-  [[3, 3], [3, 4]], [[2, 5], [3, 5]], [[3, 6], [4, 6]], [[4, 6], [5, 6]],
-  [[4, 7], [5, 7]], [[7, 6], [7, 7]], [[6, 4], [7, 4]], [[6, 3], [6, 4]],
-].map(([[r1, c1], [r2, c2]]) => [r1 - 1, c1 - 1, r2 - 1, c2 - 1]);
-const ratioSpec = effectivePairSpec((a, b) => a === 2 * b || b === 2 * a);
-const consecutiveSpec = effectivePairSpec((a, b) => Math.abs(a - b) === 1);
-const kropkiDots = [
-  ...blackDots.map(([r1, c1, r2, c2]) =>
-    new NFA(ratioSpec, 'black dot values', ...interleave('A', [[r1, c1], [r2, c2]]))),
-  ...whiteDots.map(([r1, c1, r2, c2]) =>
-    new NFA(consecutiveSpec, 'white dot values', ...interleave('A', [[r1, c1], [r2, c2]]))),
+// Grid 1 (TL): Kropki dot edge pairs from the 4 black and 8 white dot overlays.
+const blackDotSpec = pairEffSpec((a, b) => a === 2 * b || b === 2 * a);
+const whiteDotSpec = pairEffSpec((a, b) => Math.abs(a - b) === 1);
+const BLACK_DOTS = [
+  [[1, 1], [2, 1]], [[2, 5], [2, 6]], [[4, 1], [5, 1]], [[6, 1], [6, 2]],
+];
+const WHITE_DOTS = [
+  [[1, 4], [2, 4]], [[2, 2], [2, 3]], [[2, 5], [3, 5]], [[3, 5], [4, 5]],
+  [[3, 6], [4, 6]], [[5, 2], [5, 3]], [[5, 3], [6, 3]], [[6, 5], [6, 6]],
+];
+const kropkiClues = [
+  ...BLACK_DOTS.map(pair => new NFA(blackDotSpec, 'black dot', withFlags(0, pair))),
+  ...WHITE_DOTS.map(pair => new NFA(whiteDotSpec, 'white dot', withFlags(0, pair))),
 ];
 
-// Top-middle grid (B): XV, provenance: the "V"/"X" text edge overlays.
-const vMarks = [[[5, 9], [6, 9]], [[5, 11], [6, 11]], [[5, 13], [6, 13]], [[3, 13], [3, 14]]]
-  .map(([[r1, c1], [r2, c2]]) => [r1 - 1, c1 - 8, r2 - 1, c2 - 8]);
-const xMarks = [[[7, 11], [7, 12]], [[2, 14], [3, 14]], [[2, 11], [3, 11]], [[3, 9], [4, 9]]]
-  .map(([[r1, c1], [r2, c2]]) => [r1 - 1, c1 - 8, r2 - 1, c2 - 8]);
-const vSpec = effectivePairSpec((a, b) => a + b === 5);
-const xSpec = effectivePairSpec((a, b) => a + b === 10);
-const xvMarks = [
-  ...vMarks.map(([r1, c1, r2, c2]) =>
-    new NFA(vSpec, 'V value sum 5', ...interleave('B', [[r1, c1], [r2, c2]]))),
-  ...xMarks.map(([r1, c1, r2, c2]) =>
-    new NFA(xSpec, 'X value sum 10', ...interleave('B', [[r1, c1], [r2, c2]]))),
+// Grid 2 (TM): XV edge pairs from the 4 V and 4 X text overlays.
+const vSpec = pairEffSpec((a, b) => a + b === 5);
+const xSpec = pairEffSpec((a, b) => a + b === 10);
+const V_EDGES = [
+  [[2, 5], [2, 6]], [[4, 1], [5, 1]], [[4, 3], [5, 3]], [[4, 5], [5, 5]],
+];
+const X_EDGES = [
+  [[1, 3], [2, 3]], [[1, 6], [2, 6]], [[2, 1], [3, 1]], [[6, 3], [6, 4]],
+];
+const xvClues = [
+  ...V_EDGES.map(pair => new NFA(vSpec, 'V', withFlags(1, pair))),
+  ...X_EDGES.map(pair => new NFA(xSpec, 'X', withFlags(1, pair))),
 ];
 
-// Top-right grid (C): arrows, provenance: the seven drawn arrow paths
-// (bulb first, snapped to the circled cell).
-const arrows = [
-  [[2, 18], [3, 17], [4, 16]],
-  [[4, 17], [4, 18], [4, 19], [4, 20]],
-  [[4, 17], [5, 18], [5, 19]],
-  [[7, 17], [7, 16], [6, 16], [5, 17]],
-  [[7, 17], [7, 18], [7, 19], [6, 20]],
-  [[2, 21], [3, 21], [4, 21]],
-  [[3, 20], [2, 20], [3, 19], [3, 18]],
-].map(path => path.map(([r, c]) => [r - 1, c - 15]));
-const arrowConstraints = arrows.map(path =>
-  new NFA(arrowSpec, 'arrow sum', ...interleave('C', path)));
+// Grid 3 (TR): 7 arrows [bulb, ...arm] from the 5 circular bulbs and 7 arrow strokes.
+const ARROWS = [
+  [[1, 3], [2, 2], [3, 1]],
+  [[3, 2], [3, 3], [3, 4], [3, 5]],
+  [[3, 2], [4, 3], [4, 4]],
+  [[6, 2], [6, 1], [5, 1], [4, 2]],
+  [[6, 2], [6, 3], [6, 4], [5, 5]],
+  [[1, 6], [2, 6], [3, 6]],
+  [[2, 5], [1, 5], [2, 4], [2, 3]],
+];
+const arrowClues = ARROWS.map(cells => new NFA(arrowSpec, 'arrow', withFlags(2, cells)));
 
-// Bottom-left grid (D): renban, provenance: the five purple line entries.
-const renbanLines = [
-  [[12, 3], [11, 3], [10, 2], [10, 3], [10, 4]],
-  [[9, 3], [9, 4], [10, 5], [10, 6]],
-  [[10, 7], [11, 6], [12, 5]],
-  [[11, 7], [12, 7], [13, 7]],
-  [[13, 3], [14, 3], [14, 4]],
-].map(path => path.map(([r, c]) => [r - 8, c - 1]));
-const renbanConstraints = renbanLines.map(path =>
-  new NFA(renbanSpec(path.length), 'renban values', ...interleave('D', path)));
+// Grid 4 (BL): 5 purple Renban lines.
+const RENBANS = [
+  [[4, 2], [3, 2], [2, 1], [2, 2], [2, 3]],
+  [[1, 2], [1, 3], [2, 4], [2, 5]],
+  [[2, 6], [3, 5], [4, 4]],
+  [[3, 6], [4, 6], [5, 6]],
+  [[5, 2], [6, 2], [6, 3]],
+];
+const renbanSpecs = new Map([3, 4, 5].map(len => [len, renbanEffSpec(len)]));
+const renbanClues = RENBANS.map(cells =>
+  new NFA(renbanSpecs.get(cells.length), 'renban', withFlags(3, cells)),
+);
 
-// Bottom-middle grid (E): German Whisper (>= 5, per the rules text), one
-// constraint per drawn green line entry.
-const whisperLines = [
-  [[10, 9], [9, 10]],
-  [[10, 10], [11, 10]],
-  [[9, 11], [10, 11], [11, 12], [12, 11], [13, 11]],
-  [[11, 12], [10, 13]],
-  [[10, 11], [9, 12]],
-  [[13, 10], [14, 9], [14, 10]],
-  [[14, 12], [13, 13], [12, 14]],
-].map(path => path.map(([r, c]) => [r - 8, c - 8]));
-const whisperSpec = whisperChainSpec(5);
-const whisperConstraints = whisperLines.map(path =>
-  new NFA(whisperSpec, 'whisper values (diff >= 5)', ...interleave('E', path)));
+// Grid 5 (BM): 7 green German Whispers strokes (expanded into consecutive edges).
+const WHISPER_STROKES = [
+  [[2, 1], [1, 2]],
+  [[2, 2], [3, 2]],
+  [[1, 3], [2, 3], [3, 4], [4, 3], [5, 3]],
+  [[3, 4], [2, 5]],
+  [[2, 3], [1, 4]],
+  [[5, 2], [6, 1], [6, 2]],
+  [[6, 4], [5, 5], [4, 6]],
+];
+const whisperSpec = pairEffSpec((a, b) => Math.abs(a - b) >= 5);
+const whisperClues = WHISPER_STROKES.flatMap(stroke =>
+  stroke.slice(0, -1).map((a, i) =>
+    new NFA(whisperSpec, 'whisper', withFlags(4, [a, stroke[i + 1]])),
+  ),
+);
 
-// Bottom-right grid (F): killer cages, provenance: the six drawn cages.
-const cages = [
-  { cells: [[9, 17], [10, 17], [11, 17]], total: 7 },
-  { cells: [[10, 18], [11, 18], [12, 18]], total: 11 },
-  { cells: [[13, 16], [13, 17], [13, 18]], total: 15 },
-  { cells: [[11, 19], [12, 19]], total: 6 },
-  { cells: [[10, 19], [10, 20], [10, 21]], total: 10 },
-  { cells: [[12, 20], [13, 20], [14, 20]], total: 10 },
-].map(({ cells, total }) => ({ cells: cells.map(([r, c]) => [r - 8, c - 15]), total }));
-const cageConstraints = cages.flatMap(({ cells, total }) => [
-  new AllDifferent(...cells.map(([r, c]) => cellAt('F', r, c))),
-  new NFA(effectiveCageSpec(total), `cage sum ${total}`, ...interleave('F', cells)),
-]);
+// Grid 6 (BR): 6 killer cages [total, cells]. Each cage lies within a single
+// row or column so 6x6 Sudoku already forbids repeated digits.
+const KILLER_CAGES = [
+  [7, [[1, 2], [2, 2], [3, 2]]],
+  [11, [[2, 3], [3, 3], [4, 3]]],
+  [15, [[5, 1], [5, 2], [5, 3]]],
+  [6, [[3, 4], [4, 4]]],
+  [10, [[2, 4], [2, 5], [2, 6]]],
+  [10, [[4, 5], [5, 5], [6, 5]]],
+];
+const cageSpecs = new Map([6, 7, 10, 11, 15].map(t => [t, cageSumSpec(t)]));
+const killerClues = KILLER_CAGES.map(([total, cells]) =>
+  new NFA(cageSpecs.get(total), `cage ${total}`, withFlags(5, cells)),
+);
 
 return [
-  new Shape('6x6'),
-  ...perGridScaffolding,
-  ...noSharedDoublers,
-  ...kropkiDots,
-  ...xvMarks,
-  ...arrowConstraints,
-  ...renbanConstraints,
-  ...whisperConstraints,
-  ...cageConstraints,
+  shape,
+  borderPins,
+  ...sudokuHouses,
+  ...doublerVars,
+  ...doublerDomains,
+  ...doublerHouseSums,
+  ...crossGridDoublers,
+  ...kropkiClues,
+  ...xvClues,
+  ...arrowClues,
+  ...renbanClues,
+  ...whisperClues,
+  ...killerClues,
 ];

@@ -3,205 +3,154 @@
 // Video: https://www.youtube.com/watch?v=BJJeeqZJmNw
 // Source: https://sudokupad.app/d21nrto778
 
-// Rules encoded here, in full:
-//  - Normal sudoku.
-//  - The boundary between two orthogonally adjacent cells is shaded exactly
-//    when the two digits sum to an even number, i.e. when they share a parity.
-//  - The shaded boundaries divide the grid into exactly 2 regions. Two cells
-//    are in the same region when some chain of orthogonal steps joins them
-//    without ever crossing a shaded boundary; shaded boundaries that do not
-//    separate anything are therefore allowed inside a region.
-//  - A digit in a cell carrying one or more arrows is the total number of
-//    shaded boundaries met by travelling from that cell to the grid edge in
-//    each arrow's direction, added over all of that cell's arrows.
+// Rules:
+// - Normal 9x9 Sudoku rules apply.
+// - Shade the boundary between orthogonally adjacent digits iff they sum to an
+//   even number.
+// - Shaded boundaries must divide the grid into exactly 2 regions; shaded
+//   boundaries may also lie inside a region without dividing it.
+// - A digit in a cell with one or more arrows equals the total number of shaded
+//   boundaries in the directions of all arrows in that cell combined.
 
-const shape = new Shape('9x9');
-const graph = cellGraph(shape);
+const REG1 = 1;
+const REG2 = 2;
+const WALL = 3;
 
-const DIRS = { N: [-1, 0], S: [1, 0], W: [0, -1], E: [0, 1] };
+const graph = cellGraph('9x9');
+const geometry = graph.gridGeometry();
 
-// Every ordered adjacent pair, each unordered pair once.
-const EDGES = graph.cells().flatMap(
-  cell => [[1, 0], [0, 1]]
-    .map(step => graph.step(cell, ...step))
-    .filter(other => other !== null)
-    .map(other => [cell, other]));
+// 17x17 subdivision lattice of the 9x9 grid:
+// - (2r-1, 2c-1): cell node for RrCc, taking REG1 or REG2 (region label).
+// - (2r-1, 2c) and (2r, 2c-1): interior boundary node, taking WALL iff the
+//   boundary is shaded, else the shared region label (REG1 or REG2).
+// - (2r, 2c): grid corner, fixed to WALL so regions connect only across
+//   unshaded interior boundaries.
+const layer = cellGraph('17x17~3~Raw').makeOverlay('VL');
+const subdiv = layer.toVar('subdiv');
+const node = (row, col) => subdiv.cell(row, col);
+const cellNode = (cell) => {
+  const { row, col } = parseCellId(cell);
+  return node(2 * row - 1, 2 * col - 1);
+};
 
-// --- Region overlays -------------------------------------------------------
-// The region rule needs the partition itself, so it is carried on three
-// per-cell overlays:
-//   L        which of the two regions the cell is in (1 or 2);
-//   H, D     the cell's distance from its region's root cell, split into
-//            base-9 digits: distance = 9 * (H - 1) + (D - 1), so the two
-//            overlays together span 0..80, enough for any region of 81 cells.
-// "Distance" counts steps that cross unshaded boundaries only. Requiring an
-// exact distance (rather than merely some descending chain) leaves the
-// overlays with exactly one value per grid, so the overlays add no freedom of
-// their own.
-const region = graph.makeOverlay('VL');
-const distHigh = graph.makeOverlay('VH');
-const distLow = graph.makeOverlay('VD');
+// Pin R1C1 to REG1 to break the unnamed REG1/REG2 label-swap symmetry; all
+// cell nodes take REG1 or REG2, corner nodes take WALL, and the whole layer
+// stays within {REG1, REG2, WALL}.
+const cellNodes = graph.cells().map(cellNode);
 
-const regionDomain = region.makeReplicate(
-  new Given(region.at('R1C1'), 1, 2));
+const evenCoords = [2, 4, 6, 8, 10, 12, 14, 16];
+const cornerNodes = evenCoords.flatMap((r) => evenCoords.map((c) => node(r, c)));
 
-// Reads a cell pair as [digitA, digitB, regionA, regionB, lowA, lowB,
-// highA, highB]. An unshaded boundary (digits of opposite parity) puts both
-// cells in one region and lets their distances differ by at most 1; a shaded
-// boundary relates the two cells in no way at all. Step k is the index of the
-// next cell to be read. The base-9 comparison is done as a borrow: the low
-// digits fix how the high digits must differ (h), then the high digits are
-// checked against it.
-const edgeSpec = NFA.encodeSpec({
-  startState: { k: 0 },
-  transition: (s, v) => {
-    switch (s.k) {
-      case 0: return { k: 1, parityA: v % 2 };
-      case 1: return { k: 2, shaded: v % 2 === s.parityA };
-      case 2: return v > 2 ? undefined : { k: 3, shaded: s.shaded, regionA: v };
-      case 3:
-        if (v > 2) return undefined;
-        if (!s.shaded && v !== s.regionA) return undefined;
-        return { k: 4, shaded: s.shaded };
-      case 4:
-        return s.shaded ? { k: 5, shaded: true } : { k: 5, shaded: false, lowA: v };
-      case 5: {
-        if (s.shaded) return { k: 6, shaded: true };
-        const lowDiff = s.lowA - v;
-        // 9 * h + lowDiff must land in -1..1, and lowDiff is in -8..8.
-        const h = Math.abs(lowDiff) <= 1 ? 0 : lowDiff === -8 ? 1 : lowDiff === 8 ? -1 : null;
-        return h === null ? undefined : { k: 6, shaded: false, h };
+const interiorEdges = graph.cells().flatMap((u) => {
+  const { row, col } = parseCellId(u);
+  return [[0, 1], [1, 0]].flatMap(([dr, dc]) => {
+    const v = graph.step(u, dr, dc);
+    if (!v) return [];
+    return [[u, v, node(2 * row - 1 + dr, 2 * col - 1 + dc)]];
+  });
+});
+
+// Per interior edge [u, v, b, lu, lv]:
+// - step 0 -> 1: read u's parity.
+// - step 1 -> 2: read v; shaded iff (u + v) is even.
+// - step 2 -> 3: read boundary node b; shaded forces b = WALL and leaves
+//   region unconstrained (null), unshaded forces b in {REG1, REG2} and records
+//   that label as required for both endpoints.
+// - step 3 -> 4 -> 5: read lu and lv; both lie in {REG1, REG2}, and when
+//   unshaded both must equal b.
+const boundarySpec = NFA.encodeSpec({
+  startState: { step: 0, par: null, shaded: null, region: null },
+  transition: ({ step, par, shaded, region }, value) => {
+    if (step === 0) return { step: 1, par: value % 2, shaded: null, region: null };
+    if (step === 1) {
+      return { step: 2, par: null, shaded: (par + value) % 2 === 0, region: null };
+    }
+    if (step === 2) {
+      if (shaded) {
+        return value === WALL
+          ? { step: 3, par: null, shaded: null, region: null }
+          : undefined;
       }
-      case 6:
-        return s.shaded ? { k: 7, shaded: true } : { k: 7, shaded: false, h: s.h, highA: v };
-      case 7:
-        if (s.shaded) return { k: 8, shaded: true };
-        return s.highA - v === s.h ? { k: 8, shaded: false } : undefined;
+      return (value === REG1 || value === REG2)
+        ? { step: 3, par: null, shaded: null, region: value }
+        : undefined;
     }
-  },
-  accept: (s) => s.k === 8,
-  maxDepth: 8,
-}, shape);
-
-const edgeRules = EDGES.map(([a, b]) => new NFA(
-  edgeSpec, 'boundary',
-  a, b, region.at(a), region.at(b),
-  distLow.at(a), distLow.at(b), distHigh.at(a), distHigh.at(b)));
-
-// Reads [lowA, lowB, highA, highB] and requires distance(B) = distance(A) - 1,
-// with the same base-9 borrow as above.
-const parentSpec = NFA.encodeSpec({
-  startState: { k: 0 },
-  transition: (s, v) => {
-    switch (s.k) {
-      case 0: return { k: 1, lowA: v };
-      case 1: {
-        const lowDiff = s.lowA - v;
-        // 9 * h + lowDiff must equal 1.
-        const h = lowDiff === 1 ? 0 : lowDiff === -8 ? 1 : null;
-        return h === null ? undefined : { k: 2, h };
-      }
-      case 2: return { k: 3, h: s.h, highA: v };
-      case 3: return s.highA - v === s.h ? { k: 4 } : undefined;
+    if (step === 3 || step === 4) {
+      if (value !== REG1 && value !== REG2) return undefined;
+      if (region !== null && value !== region) return undefined;
+      return step === 3
+        ? { step: 4, par: null, shaded: null, region }
+        : { step: 5, par: null, shaded: null, region: null };
     }
+    return undefined;
   },
-  accept: (s) => s.k === 4,
-  maxDepth: 4,
-}, shape);
+  accept: ({ step }) => step === 5,
+}, geometry);
 
-const unshadedKey = Pair.fnToKey((a, b) => (a + b) % 2 === 1, shape);
+const boundaries = interiorEdges.map(([u, v, b]) => (
+  new NFA(boundarySpec, 'boundary', u, v, b, cellNode(u), cellNode(v))
+));
 
-// Every cell is either its region's root (distance 0) or is one unshaded step
-// further from that root than one of its neighbours.
-const distanceRules = graph.cells().map(cell => new Or([
-  new And([
-    new Given(distHigh.at(cell), 1),
-    new Given(distLow.at(cell), 1),
-  ]),
-  ...graph.neighbours(cell).map(other => new And([
-    new Pair(unshadedKey, 'unshaded', cell, other),
-    new NFA(parentSpec, 'parent',
-      distLow.at(cell), distLow.at(other),
-      distHigh.at(cell), distHigh.at(other)),
-  ])),
-]));
-
-// Both regions are used, and each has exactly one root: reading the cells in
-// order, a cell is at distance 0 exactly when it is the first cell of its
-// region. That also fixes which region is 1 (the one holding R1C1), so the
-// overlays carry no relabelling freedom. Reads [L, H, D] per cell; phase is
-// which of the three is next.
-const rootSpec = NFA.encodeSpec({
-  startState: { phase: 0, seen1: false, seen2: false },
-  transition: (s, v) => {
-    if (s.phase === 0) {
-      return v > 2 ? undefined : { ...s, phase: 1, current: v };
-    }
-    if (s.phase === 1) return { ...s, phase: 2, highIsOne: v === 1 };
-    const isRoot = s.highIsOne && v === 1;
-    const seen = s.current === 1 ? s.seen1 : s.seen2;
-    if (isRoot === seen) return undefined;
-    // Region 1 is the one whose root comes first.
-    if (isRoot && s.current === 2 && !s.seen1) return undefined;
-    return {
-      phase: 0,
-      seen1: s.seen1 || (isRoot && s.current === 1),
-      seen2: s.seen2 || (isRoot && s.current === 2),
-    };
+// Arrow counting NFA over [clueCell, ...rayBoundaryNodes]:
+// - rem === null: read the clue digit (1..9) as remaining WALL count.
+// - each subsequent boundary node in {REG1, REG2, WALL}: decrement rem on WALL,
+//   reject if rem drops below 0, accept iff rem === 0 after all boundaries.
+const arrowSpec = NFA.encodeSpec({
+  startState: { rem: null },
+  transition: ({ rem }, value) => {
+    if (rem === null) return { rem: value };
+    if (value !== REG1 && value !== REG2 && value !== WALL) return undefined;
+    const next = rem - (value === WALL ? 1 : 0);
+    return next >= 0 ? { rem: next } : undefined;
   },
-  accept: (s) => s.phase === 0 && s.seen1 && s.seen2,
-  maxDepth: 243,
-}, shape);
+  accept: ({ rem }) => rem === 0,
+}, geometry);
 
-const rootRule = new NFA(rootSpec, 'roots', ...graph.cells().flatMap(
-  cell => [region.at(cell), distHigh.at(cell), distLow.at(cell)]));
+const DIR_DELTAS = {
+  U: [-1, 0],
+  D: [1, 0],
+  L: [0, -1],
+  R: [0, 1],
+};
 
-// --- Arrow clues -----------------------------------------------------------
-// Arrowheads drawn inside each clued cell, as compass directions.
-const ARROWS = [
-  ['R1C4', 'WES'], ['R1C9', 'WS'], ['R2C6', 'WNES'], ['R3C4', 'WNES'],
-  ['R3C6', 'WNES'], ['R4C1', 'NES'], ['R4C3', 'WNES'], ['R4C4', 'WNES'],
-  ['R5C5', 'NS'], ['R5C7', 'NES'], ['R6C2', 'WNES'], ['R6C3', 'WNES'],
-  ['R7C5', 'WES'], ['R9C1', 'NE'],
+// In-cell black arrow glyphs drawn on the 9x9 grid (14 cells, 46 arrows).
+const arrowClues = [
+  ['R1C4', 'LRD'],
+  ['R1C9', 'LD'],
+  ['R2C6', 'LURD'],
+  ['R3C4', 'LURD'],
+  ['R3C6', 'LURD'],
+  ['R4C1', 'URD'],
+  ['R4C3', 'LURD'],
+  ['R4C4', 'LURD'],
+  ['R5C5', 'UD'],
+  ['R5C7', 'URD'],
+  ['R6C2', 'LURD'],
+  ['R6C3', 'LURD'],
+  ['R7C5', 'LRD'],
+  ['R9C1', 'UR'],
 ];
 
-// The clue cell is the first segment and each ray is its own segment. The
-// clue's own digit is the target; its parity seeds each ray, so the boundary
-// between the clue cell and its first neighbour is counted too. Within a ray a
-// boundary is counted when consecutive digits share a parity.
-const arrowSpec = (maxDepth) => NFA.encodeSpec({
-  startState: { target: null, originParity: null, prevParity: null, count: 0 },
-  transition: (s, v) => {
-    if (v === SEGMENT_BREAK) {
-      return s.target === null ? undefined : { ...s, prevParity: s.originParity };
-    }
-    if (s.target === null) {
-      return { target: v, originParity: v % 2, prevParity: v % 2, count: 0 };
-    }
-    const parity = v % 2;
-    const count = s.count + (parity === s.prevParity ? 1 : 0);
-    if (count > s.target) return undefined;
-    return { target: s.target, originParity: s.originParity, prevParity: parity, count };
-  },
-  accept: (s) => s.target !== null && s.count === s.target,
-  maxDepth,
-}, shape, { multiSegment: true });
-
-const arrowClues = ARROWS.map(([cell, dirs]) => {
-  const rays = [...dirs].map(d => graph.ray(cell, ...DIRS[d]).slice(1));
-  const numCells = 1 + rays.reduce((n, ray) => n + ray.length, 0);
-  return new NFA(
-    arrowSpec(numCells + rays.length), 'arrows', [cell], ...rays);
+const arrows = arrowClues.map(([cell, dirs]) => {
+  const origin = cellNode(cell);
+  // layer.ray includes origin at index 0, so interior boundary nodes lie at
+  // odd indices along each ray.
+  const rayBoundaries = [...dirs].flatMap((d) => {
+    const [dr, dc] = DIR_DELTAS[d];
+    return layer.ray(origin, dr, dc).filter((_, i) => i % 2 === 1);
+  });
+  return new NFA(arrowSpec, 'arrow-walls', cell, ...rayBoundaries);
 });
 
 return [
-  shape,
-  region.toVar('region'),
-  distHigh.toVar('dist high'),
-  distLow.toVar('dist low'),
-  regionDomain,
-  ...edgeRules,
-  ...distanceRules,
-  rootRule,
-  ...arrowClues,
+  new Shape('9x9'),
+  subdiv,
+  layer.makeReplicate(new Given(node(1, 1), REG1, REG2, WALL)),
+  layer.makeReplicate(new Given(node(1, 1), REG1, REG2), cellNodes),
+  layer.makeReplicate(new Given(node(1, 1), WALL), cornerNodes),
+  new Given(node(1, 1), REG1),
+  ...boundaries,
+  new ConnectedValues('VL', REG1),
+  new ConnectedValues('VL', REG2),
+  ...arrows,
 ];

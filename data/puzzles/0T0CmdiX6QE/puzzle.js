@@ -3,260 +3,275 @@
 // Video: https://www.youtube.com/watch?v=0T0CmdiX6QE
 // Source: https://sudokupad.app/9snrpdy9fe
 
-// Normal 9x9 sudoku, no givens.
-//
-// White dot: consecutive. Yellow dot: non-consecutive. Red dot: one even digit
-// and one odd digit.
-//
-// A single cable runs orthogonally from cell to cell, never branching, crossing
-// or overlapping itself, and closes into a loop. It passes through every
-// electricity sign and never steps across a river (a blue border).
-//
-// 90-degree turns cut the loop into segments; a segment runs from one turn to
-// the next and includes both of them, so a turn cell is an endpoint of one
-// horizontal and one vertical segment, and a segment holds between 2 and 9 cells.
-//   - For every length N that occurs, the number M of segments of that length
-//     satisfies M > 1 and M = N (mod 2).
-//   - A segment of length N has the digit N in one of its two endpoint cells.
-//   - No cell of either marked diagonal belongs to a segment of length exactly 5.
-//
-// A purple sensor's digit is the number of loop cells in the 3x3 area centred on
-// it (the sensor included), clipped to the grid.
-//
-// OMITTED: the loop is only required to be connected, not to be a single cycle.
-// ConnectedValues tests cell adjacency, and this cable is allowed to run
-// alongside itself, so two disjoint cables lying side by side share no used edge
-// yet stay cell-connected. Everything else above is encoded.
-//
-// The arrowheads outside the two top corners mark the diagonals for the
-// segment-length rule only; neither diagonal is all-different.
+// Normal 9x9 sudoku. White dots separate consecutive digits; yellow dots
+// separate non-consecutive digits; red dots separate one even and one odd
+// digit. Draw a single orthogonal non-branching, non-crossing closed loop
+// (may touch itself orthogonally) passing through every electricity sign and
+// crossing no river border. 90-degree turns split the loop into straight
+// segments (including both endpoints). If a segment of length N exists, the
+// total count M of length-N segments in the loop satisfies M > 1 and M == N
+// (mod 2). Every segment of length N must contain digit N at one of its
+// endpoints. A purple sensor's digit equals the number of loop cells in the
+// 3x3 box centered on it (clipped to the grid at R4C9). Cells on either marked
+// main diagonal may not belong to any segment of length 5.
 
-// --- Loop shape codes, one per grid cell: which of the cell's four sides the
-// cable uses. OFF is unvisited, HORIZ/VERT are straights, the last four are the
-// turns, named for the two sides they join.
-const OFF = 1, HORIZ = 2, VERT = 3, UL = 4, UR = 5, DL = 6, DR = 7;
-const usesUp = s => s === VERT || s === UL || s === UR;
-const usesDown = s => s === VERT || s === DL || s === DR;
-const usesLeft = s => s === HORIZ || s === UL || s === DL;
-const usesRight = s => s === HORIZ || s === UR || s === DR;
-const ON_SHAPES = [HORIZ, VERT, UL, UR, DL, DR];
-const ALL_SHAPES = [OFF, ...ON_SHAPES];
-
-// --- Segment-length codes, one pair per grid cell: VH is the length of the
-// horizontal segment the cell lies on, VV the vertical one. A segment holds at
-// least two cells, so the unused value 1 is free as the "no such segment" mark.
-const NO_SEGMENT = 1;
+const OFF = 1;
+const ON = 2;
 
 const graph = cellGraph('9x9');
 const geometry = graph.gridGeometry();
-const numValues = geometry.numValues;
-const shape = graph.makeOverlay('VS');
-const hSeg = graph.makeOverlay('VH');
-const vSeg = graph.makeOverlay('VV');
-const gridCells = graph.cells();
 
-// Drawn data, transcribed from the source artwork.
-// Cells carrying an electricity sign (blue rounded squares).
-const electricity = [
-  'R1C2', 'R1C3', 'R1C9', 'R2C1', 'R2C2', 'R3C1', 'R3C5', 'R3C6',
-  'R6C1', 'R7C2', 'R8C1', 'R8C3', 'R8C5', 'R9C2', 'R9C8',
-];
-// Cells carrying a purple sensor.
-const sensors = ['R2C4', 'R2C8', 'R4C9', 'R5C5', 'R7C5', 'R8C2'];
-// Rivers: the blue bars, as the two cells each one separates.
-const rivers = [
-  ['R1C6', 'R2C6'], ['R2C3', 'R2C4'], ['R3C2', 'R4C2'], ['R3C8', 'R4C8'],
-  ['R5C9', 'R6C9'], ['R6C2', 'R7C2'], ['R6C7', 'R7C7'], ['R8C6', 'R8C7'],
-];
-// Edge dots, as the two cells each one sits between.
-const whiteDots = [
-  ['R1C3', 'R1C4'], ['R5C6', 'R6C6'], ['R7C8', 'R8C8'], ['R8C7', 'R8C8'],
-];
-const yellowDots = [['R3C6', 'R4C6'], ['R5C7', 'R5C8'], ['R7C3', 'R7C4']];
-const redDots = [
-  ['R1C1', 'R1C2'], ['R1C8', 'R1C9'], ['R4C5', 'R5C5'], ['R4C7', 'R4C8'],
-  ['R4C9', 'R5C9'], ['R6C2', 'R6C3'], ['R7C4', 'R8C4'], ['R9C5', 'R9C6'],
-];
-// The two arrowed diagonals, R1C1-R9C9 and R1C9-R9C1.
-const diagonalCells = [
-  ...graph.ray('R1C1', 1, 1),
-  ...graph.ray('R1C9', 1, -1),
+// Expanded 17x17 loop layer: (2r-1, 2c-1) are cell nodes, nodes between them
+// are horizontal/vertical edge nodes, and (even, even) nodes are corners (OFF).
+// Used nodes connect only along traversed edges, so ConnectedValues proves one
+// cycle even where parallel loop strands touch orthogonally.
+const layer = cellGraph('17x17~2~Raw').makeOverlay('VL');
+const loop = layer.toVar('loop');
+const node = (row, col) => loop.cell(row, col);
+const cellNode = (cell) => {
+  const { row, col } = parseCellId(cell);
+  return node(2 * row - 1, 2 * col - 1);
+};
+const edgeNode = (a, b) => {
+  const p = parseCellId(a);
+  const q = parseCellId(b);
+  return node(p.row + q.row - 1, p.col + q.col - 1);
+};
+
+// Drawn white dot overlays (consecutive).
+const whiteDotPairs = [
+  ['R1C3', 'R1C4'],
+  ['R5C6', 'R6C6'],
+  ['R7C8', 'R8C8'],
+  ['R8C7', 'R8C8'],
 ];
 
-// --- Shape domains. A side may be used only when the neighbour on it exists and
-// no river lies on that border, so border cells and river banks lose the shapes
-// that would step off the grid or across the water. Electricity cells also lose
-// OFF, since the cable must visit them.
-const riverBorders = new Set(
-  rivers.flatMap(([a, b]) => [`${a}|${b}`, `${b}|${a}`]));
-const canStep = (from, to) =>
-  to !== null && !riverBorders.has(`${from}|${to}`);
-const SIDES = [
-  [usesUp, -1, 0], [usesDown, 1, 0], [usesLeft, 0, -1], [usesRight, 0, 1],
-];
-const electricitySet = new Set(electricity);
-const shapeDomains = gridCells.map(cell => new Given(shape.at(cell),
-  ...ALL_SHAPES.filter(s =>
-    (s !== OFF || !electricitySet.has(cell)) &&
-    SIDES.every(([uses, dRow, dCol]) =>
-      !uses(s) || canStep(cell, graph.step(cell, dRow, dCol))))));
-
-// --- Edge agreement: two neighbouring cells must agree about the border they
-// share, which is what makes the shape codes join up into cable.
-const agreeRight = Pair.fnToKey((a, b) => usesRight(a) === usesLeft(b), numValues);
-const agreeDown = Pair.fnToKey((a, b) => usesDown(a) === usesUp(b), numValues);
-// One template per direction, replicated over the cells that have such a
-// neighbour; the last column and last row start no pair.
-const origin = shape.cells()[0];
-const edgeAgreement = [
-  shape.makeReplicate(
-    new Pair(agreeRight, 'edge-h', origin, shape.step(origin, 0, 1)),
-    shape.cells().filter(cell => shape.step(cell, 0, 1))),
-  shape.makeReplicate(
-    new Pair(agreeDown, 'edge-v', origin, shape.step(origin, 1, 0)),
-    shape.cells().filter(cell => shape.step(cell, 1, 0))),
+// Drawn yellow dot overlays (non-consecutive).
+const yellowDotPairs = [
+  ['R3C6', 'R4C6'],
+  ['R5C7', 'R5C8'],
+  ['R7C3', 'R7C4'],
 ];
 
-// --- Segments. One machine per row (and per column) scans the line in order,
-// reading each cell's shape, then its segment-length code, then its digit.
-//
-// Along a row, a cell using neither of its left/right sides lies on no
-// horizontal segment and must carry NO_SEGMENT; a cell using only its right side
-// opens a segment; HORIZ continues it; a cell using only its left side closes it.
-// The state carries the cells counted so far (`len`), the length the opening cell
-// claimed (`claimed`, which every cell of the segment must repeat), and whether
-// the opening cell's digit already matched that length (`ok`). At the close the
-// run must be exactly as long as claimed, and the endpoint-digit rule needs the
-// claimed length in one of the two endpoints. `role` remembers what the shape
-// just read said, for the two following symbols.
-const segmentScan = (usesBack, usesForward) => NFA.encodeSpec({
-  startState: { p: 'shape', len: 0, claimed: 0, ok: 0, role: 'none' },
-  transition: ({ p, len, claimed, ok, role }, value) => {
-    if (p === 'shape') {
-      const back = usesBack(value), forward = usesForward(value);
-      if (!back && !forward) {
-        return len === 0 ? { p: 'len', len: 0, claimed: 0, ok: 0, role: 'none' } : undefined;
-      }
-      if (forward && !back) {
-        return len === 0 ? { p: 'len', len: 1, claimed: 0, ok: 0, role: 'open' } : undefined;
-      }
-      if (len === 0 || len >= claimed) return undefined;
-      return { p: 'len', len: len + 1, claimed, ok, role: back && forward ? 'mid' : 'close' };
-    }
-    if (p === 'len') {
-      if (role === 'none') {
-        return value === NO_SEGMENT ? { p: 'digit', len, claimed, ok, role } : undefined;
-      }
-      if (role === 'open') {
-        // The opening cell names the segment's length; 1 is the no-segment mark.
-        return value === NO_SEGMENT ? undefined
-          : { p: 'digit', len, claimed: value, ok, role };
-      }
-      return value === claimed ? { p: 'digit', len, claimed, ok, role } : undefined;
-    }
-    if (role === 'none') return { p: 'shape', len: 0, claimed: 0, ok: 0, role: 'none' };
-    if (role === 'open') {
-      return len > claimed ? undefined
-        : { p: 'shape', len, claimed, ok: value === claimed ? 1 : 0, role: 'none' };
-    }
-    if (role === 'mid') return { p: 'shape', len, claimed, ok, role: 'none' };
-    // Closing cell: the run must have reached the claimed length, and one of the
-    // two endpoints must hold that length as its digit.
-    if (len !== claimed) return undefined;
-    if (!ok && value !== claimed) return undefined;
-    return { p: 'shape', len: 0, claimed: 0, ok: 0, role: 'none' };
+// Drawn red dot overlays (one even, one odd).
+const redDotPairs = [
+  ['R1C1', 'R1C2'],
+  ['R1C8', 'R1C9'],
+  ['R4C5', 'R5C5'],
+  ['R4C7', 'R4C8'],
+  ['R4C9', 'R5C9'],
+  ['R6C2', 'R6C3'],
+  ['R7C4', 'R8C4'],
+  ['R9C5', 'R9C6'],
+];
+
+// Drawn blue river borders (loop may not cross these edges).
+const riverPairs = [
+  ['R1C6', 'R2C6'],
+  ['R2C3', 'R2C4'],
+  ['R3C2', 'R4C2'],
+  ['R3C8', 'R4C8'],
+  ['R5C9', 'R6C9'],
+  ['R6C2', 'R7C2'],
+  ['R6C7', 'R7C7'],
+  ['R8C6', 'R8C7'],
+];
+
+// Drawn electricity sign underlays (loop must visit).
+const electricityCells = [
+  'R1C2', 'R1C3', 'R1C9',
+  'R2C1', 'R2C2',
+  'R3C1', 'R3C5', 'R3C6',
+  'R6C1',
+  'R7C2',
+  'R8C1', 'R8C3', 'R8C5',
+  'R9C2', 'R9C8',
+];
+
+// Drawn purple sensor underlays.
+const sensorCells = ['R2C4', 'R2C8', 'R4C9', 'R5C5', 'R7C5', 'R8C2'];
+
+const whiteDots = whiteDotPairs.map(([a, b]) => new WhiteDot(a, b));
+
+const nonConsecutiveKey = Pair.fnToKey((a, b) => Math.abs(a - b) !== 1, geometry);
+const yellowDots = yellowDotPairs.map(([a, b]) => new Pair(nonConsecutiveKey, 'non-consecutive', a, b));
+
+const redDots = redDotPairs.map(([a, b]) => new Modular(2, a, b));
+
+// Loop degree: an ON cell uses exactly 2 incident edges; an OFF cell uses 0.
+const degreeSpec = NFA.encodeSpec({
+  startState: { on: null, used: 0 },
+  transition: ({ on, used }, value) => {
+    if (on === null) return { on: value === ON, used };
+    const nextUsed = used + (value === ON ? 1 : 0);
+    return nextUsed <= (on ? 2 : 0) ? { on, used: nextUsed } : undefined;
   },
-  accept: ({ p, len }) => p === 'shape' && len === 0,
-}, numValues);
-const rowScan = segmentScan(usesLeft, usesRight);
-const columnScan = segmentScan(usesUp, usesDown);
-const scanCells = (line, lengths) =>
-  line.flatMap(cell => [shape.at(cell), lengths.at(cell), cell]);
-const segmentScans = [
-  ...graph.rows().map(row => new NFA(rowScan, 'h-segments', ...scanCells(row, hSeg))),
-  ...graph.columns().map(col => new NFA(columnScan, 'v-segments', ...scanCells(col, vSeg))),
-];
-
-// --- Segment counts. One machine per length N sweeps the whole grid reading each
-// cell's shape, VH and VV, and counts the segments of length N: a cell opens a
-// horizontal segment when its shape uses only its right side, and a vertical one
-// when its shape uses only its down side, so counting openings counts segments.
-// The tally only ever has to answer "none / exactly one / two-or-more of which
-// parity", so it saturates into those four states rather than counting up.
-const ZERO = 0, ONE = 1, MANY_EVEN = 2, MANY_ODD = 3;
-const bump = c => c === ZERO ? ONE : c === ONE ? MANY_EVEN
-  : c === MANY_EVEN ? MANY_ODD : MANY_EVEN;
-const countSpec = (n) => NFA.encodeSpec({
-  startState: { p: 'shape', c: ZERO, h: 0, v: 0 },
-  transition: ({ p, c, h, v }, value) => {
-    if (p === 'shape') {
-      return {
-        p: 'h', c,
-        h: (value === UR || value === DR) ? 1 : 0,
-        v: (value === DL || value === DR) ? 1 : 0,
-      };
-    }
-    if (p === 'h') {
-      return { p: 'v', c: h && value === n ? bump(c) : c, h: 0, v };
-    }
-    return { p: 'shape', c: v && value === n ? bump(c) : c, h: 0, v: 0 };
-  },
-  accept: ({ p, c }) => p === 'shape' &&
-    (c === ZERO || c === (n % 2 === 0 ? MANY_EVEN : MANY_ODD)),
-}, numValues);
-const countCells = gridCells.flatMap(cell =>
-  [shape.at(cell), hSeg.at(cell), vSeg.at(cell)]);
-const segmentCounts = Array.from({ length: 8 }, (_, i) => i + 2)
-  .map(n => new NFA(countSpec(n), `count-${n}`, ...countCells));
-
-// --- Marked diagonals: no segment of length exactly 5 may contain these cells.
-// A turn cell belongs to a horizontal and a vertical segment, so both codes drop 5.
-const notFive = [1, 2, 3, 4, 6, 7, 8, 9];
-const diagonalRules = diagonalCells.flatMap(cell => [
-  new Given(hSeg.at(cell), ...notFive),
-  new Given(vSeg.at(cell), ...notFive),
-]);
-
-// --- Sensors: the digit counts the loop cells of the 3x3 area centred on the
-// sensor, itself included. Reads the digit, then the shapes of the area's cells.
-const sensorSpec = NFA.encodeSpec({
-  startState: { target: null, count: 0 },
-  transition: ({ target, count }, value) => {
-    if (target === null) return { target: value, count: 0 };
-    const next = count + (value === OFF ? 0 : 1);
-    return next > target ? undefined : { target, count: next };
-  },
-  accept: ({ target, count }) => target !== null && count === target,
-}, numValues);
-const sensorRules = sensors.map(cell => {
-  // R4C9 sits on the right edge, so its area is the six in-grid cells of the 3x3.
-  const area = [[-1, -1], [-1, 0], [-1, 1], [0, -1], [0, 0], [0, 1],
-                [1, -1], [1, 0], [1, 1]]
-    .map(([dRow, dCol]) => graph.step(cell, dRow, dCol))
-    .filter(Boolean);
-  return new NFA(sensorSpec, 'sensor', cell, ...shape.at(area));
+  accept: ({ on, used }) => on !== null && used === (on ? 2 : 0),
+}, geometry);
+const degrees = graph.cells().map(cell => {
+  const vertex = cellNode(cell);
+  return new NFA(degreeSpec, 'loop-degree', vertex, ...layer.neighbours(vertex));
 });
 
-// --- Edge dots.
-const nonConsecutive = Pair.fnToKey((a, b) => Math.abs(a - b) !== 1, numValues);
-const oppositeParity = Pair.fnToKey((a, b) => (a + b) % 2 === 1, numValues);
-const dotRules = [
-  ...whiteDots.map(pair => new WhiteDot(...pair)),
-  ...yellowDots.map(pair => new Pair(nonConsecutive, 'yellow', ...pair)),
-  ...redDots.map(pair => new Pair(oppositeParity, 'red', ...pair)),
-];
+const cornerNodes = [];
+for (let row = 2; row < 17; row += 2) {
+  for (let col = 2; col < 17; col += 2) {
+    cornerNodes.push(node(row, col));
+  }
+}
+const corners = layer.makeReplicate(new Given(node(1, 1), OFF), cornerNodes);
+
+const electricityConstraints = electricityCells.map(cell => new Given(cellNode(cell), ON));
+const riverConstraints = riverPairs.map(([a, b]) => new Given(edgeNode(a, b), OFF));
+
+// Purple sensors: each box node is OFF (1) or ON (2), so sum(nodes) = |box| + count(ON).
+// Therefore sum(nodes) - sensorDigit = |box| enforces sensorDigit = count(ON).
+const sensorConstraints = sensorCells.map(sensor => {
+  const box = [sensor, ...graph.kingNeighbours(sensor)];
+  return new Sum(box.length, [sensor, -1], ...box.map(cellNode));
+});
+
+// Because every ON cell has degree 2, straight horizontal segments in a row
+// correspond 1-to-1 with maximal contiguous runs of ON horizontal edges in that
+// row (a run of k edges is a segment of length k + 1 with turn endpoints at the
+// two bounding cells), and symmetrically for vertical segments in each column.
+const rowCellLines = Array.from({ length: 9 }, (_, i) => graph.row(i + 1));
+const colCellLines = Array.from({ length: 9 }, (_, i) => graph.column(i + 1));
+const allCellLines = [...rowCellLines, ...colCellLines];
+
+const lineEdges = (cells) => {
+  const edges = [];
+  for (let i = 0; i < cells.length - 1; i++) {
+    edges.push(edgeNode(cells[i], cells[i + 1]));
+  }
+  return edges;
+};
+const allEdgeLines = allCellLines.map(lineEdges);
+
+const interleaveLine = (cells) => {
+  const seq = [cells[0]];
+  for (let i = 0; i < cells.length - 1; i++) {
+    seq.push(edgeNode(cells[i], cells[i + 1]), cells[i + 1]);
+  }
+  return seq;
+};
+
+// Segment endpoint digit rule over [d1, e1, d2, e2, ..., e8, d9].
+// Phases:
+// - idle: before the next digit while outside a segment
+// - afterIdle: saw a digit `start` while idle; awaiting the next edge (or end)
+// - inSegDigit: inside a segment starting with `start`; next digit is cell `len`
+// - inSegEdge: read cell `len`; `ok` records whether start === len or digit === len
+const segmentEndpointSpec = NFA.encodeSpec({
+  startState: { phase: 'idle' },
+  transition: (state, value) => {
+    switch (state.phase) {
+      case 'idle':
+        return { phase: 'afterIdle', start: value };
+      case 'afterIdle':
+        if (value === OFF) return { phase: 'idle' };
+        if (value === ON) return { phase: 'inSegDigit', start: state.start, len: 2 };
+        return undefined;
+      case 'inSegDigit':
+        return {
+          phase: 'inSegEdge',
+          start: state.start,
+          len: state.len,
+          ok: state.start === state.len || value === state.len,
+        };
+      case 'inSegEdge':
+        if (value === OFF) return state.ok ? { phase: 'idle' } : undefined;
+        if (value === ON && state.len < 9) {
+          return { phase: 'inSegDigit', start: state.start, len: state.len + 1 };
+        }
+        return undefined;
+    }
+  },
+  accept: (state) => state.phase === 'afterIdle' || (state.phase === 'inSegEdge' && state.ok),
+}, geometry);
+const segmentEndpoints = allCellLines.map(
+  cells => new NFA(segmentEndpointSpec, 'seg-endpoint', ...interleaveLine(cells)));
+
+// Segment-count parity rule: one multi-segment NFA per length N in 2..9 scanning
+// all 18 lines of 8 edges. Counts maximal runs of K = N - 1 consecutive ON edges.
+// - Even N: countState is total count mod 2 (0 accepts, 1 rejects).
+// - Odd N: countState is 0 (none, accepts), 1 (one, rejects),
+//   2 (positive even, rejects), 3 (odd >= 3, accepts).
+const makeSegmentCountSpec = (targetLen) => {
+  const k = targetLen - 1;
+  const isEven = targetLen % 2 === 0;
+  const bump = (c) => {
+    if (isEven) return 1 - c;
+    if (c === 0) return 1;
+    if (c === 1) return 2;
+    return c === 2 ? 3 : 2;
+  };
+  return NFA.encodeSpec({
+    startState: { countState: 0, run: 0 },
+    transition: ({ countState, run }, value) => {
+      if (value === SEGMENT_BREAK) {
+        return { countState: run === k ? bump(countState) : countState, run: 0 };
+      }
+      if (value === ON) return { countState, run: Math.min(run + 1, k + 1) };
+      if (value === OFF) {
+        return { countState: run === k ? bump(countState) : countState, run: 0 };
+      }
+      return undefined;
+    },
+    accept: ({ countState, run }) => {
+      const finalCount = run === k ? bump(countState) : countState;
+      return isEven ? finalCount === 0 : (finalCount === 0 || finalCount === 3);
+    },
+  }, geometry, { multiSegment: true });
+};
+const segmentCounts = [2, 3, 4, 5, 6, 7, 8, 9].map(
+  len => new NFA(makeSegmentCountSpec(len), `seg-count-${len}`, ...allEdgeLines));
+
+// Marked diagonals (main R1C1-R9C9 and anti R1C9-R9C1 from the two corner arrows):
+// no cell on either diagonal may belong to a segment of length 5 (run of 4 ON edges).
+// State tracks edge index `pos` (1..9), current ON run length (clamped at 5),
+// and `hit` (whether any cell covered by the current run lies on a marked diagonal).
+const makeNoLen5OnDiagonalSpec = (forbiddenPositions) => NFA.encodeSpec({
+  startState: { pos: 1, run: 0, hit: false },
+  transition: ({ pos, run, hit }, value) => {
+    if (pos > 8) return undefined;
+    if (value === ON) {
+      const nextHit = hit || forbiddenPositions.has(pos) || forbiddenPositions.has(pos + 1);
+      return { pos: pos + 1, run: Math.min(run + 1, 5), hit: nextHit };
+    }
+    if (value === OFF) {
+      if (run === 4 && hit) return undefined;
+      return { pos: pos + 1, run: 0, hit: false };
+    }
+    return undefined;
+  },
+  accept: ({ pos, run, hit }) => pos === 9 && !(run === 4 && hit),
+}, geometry);
+const noLen5SpecByKey = new Map();
+const diagonalNoLen5 = allCellLines.map((cells, idx) => {
+  const lineIndex = (idx % 9) + 1;
+  const forbidden = new Set([lineIndex, 10 - lineIndex]);
+  const key = [...forbidden].sort((a, b) => a - b).join(',');
+  if (!noLen5SpecByKey.has(key)) {
+    noLen5SpecByKey.set(key, makeNoLen5OnDiagonalSpec(forbidden));
+  }
+  return new NFA(noLen5SpecByKey.get(key), 'diag-no-len5', ...lineEdges(cells));
+});
 
 return [
   new Shape('9x9'),
-  shape.toVar('cable'),
-  hSeg.toVar('h-segment'),
-  vSeg.toVar('v-segment'),
-  ...shapeDomains,
-  ...edgeAgreement,
-  new ConnectedValues('VS', ON_SHAPES),
-  ...segmentScans,
+  loop,
+  layer.makeReplicate(new Given(node(1, 1), OFF, ON)),
+  corners,
+  ...degrees,
+  new ConnectedValues('VL', ON),
+  ...electricityConstraints,
+  ...riverConstraints,
+  ...whiteDots,
+  ...yellowDots,
+  ...redDots,
+  ...sensorConstraints,
+  ...segmentEndpoints,
   ...segmentCounts,
-  ...diagonalRules,
-  ...sensorRules,
-  ...dotRules,
+  ...diagonalNoLen5,
 ];

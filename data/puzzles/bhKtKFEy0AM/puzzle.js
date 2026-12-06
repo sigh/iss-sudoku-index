@@ -1,134 +1,205 @@
-// Title: Wendezaeune
+// Title: Wendezaune
 // Author: Dorlir
 // Video: https://www.youtube.com/watch?v=bhKtKFEy0AM
 // Source: https://sudokupad.app/uevzycz28t
 
-// Standard 9x9 sudoku. Draw a single loop through cell centres that travels
-// orthogonally and may go straight or turn within a cell, but never branches or
-// crosses itself. The loop may run alongside itself, so two loop cells can be
-// adjacent without being connected. Adjacent digits along the loop differ by at
-// least 5. Each circle sits on a grid vertex; its digit is how many of the four
-// cells around that vertex are turns of the loop, and at least one of those four
-// cells holds that digit.
+// Normal 9x9 sudoku with one given (R1C1=6).
+// Draw a single non-branching, non-crossing orthogonal loop through cell
+// centers (straight or turning within each visited cell). Adjacent digits
+// along the loop differ by at least 5. Each vertex circle's digit equals
+// how many of the four surrounding cells are loop turns, and appears in at
+// least one of those four cells.
 //
-// Each cell has a "shape" Var recording which of its four edges the loop uses:
-// off, a straight (horizontal/vertical), or one of four corners (turns). Edge
-// agreement between neighbours makes the shapes join up into loops.
+// Dual-face loop representation:
+// Treat the 9x9 cell centers as vertices of a grid graph; its 8x8 interior
+// unit-square faces plus a 1-cell exterior ring form a 10x10 face overlay VF
+// with values IN (1) and OUT (2). Cell center (r, c) is surrounded by the
+// 2x2 face block F(r..r+1, c..c+1). An orthogonal step between two adjacent
+// cell centers lies on the loop iff the two faces separating it differ.
+// Pinning the outer ring to OUT, forbidding 2x2 checkerboards at every cell
+// center (degree 4), and requiring both IN and OUT to be single connected
+// components on VF puts valid VF assignments in bijection with single
+// non-empty simple loops through cell centers (no nested or side-by-side
+// extra loops).
 
-// Shape codes (the value stored in each VS cell).
-const OFF = 1, HORIZ = 2, VERT = 3, UL = 4, UR = 5, DL = 6, DR = 7;
-const usesUp = s => s === VERT || s === UL || s === UR;
-const usesDown = s => s === VERT || s === DL || s === DR;
-const usesLeft = s => s === HORIZ || s === UL || s === DL;
-const usesRight = s => s === HORIZ || s === UR || s === DR;
-const isTurn = s => s >= UL;   // the four corners
+const IN = 1;
+const OUT = 2;
 
 const graph = cellGraph('9x9');
 const geometry = graph.gridGeometry();
-const shape = graph.makeOverlay('VS');
-const shapeCell = cell => shape.at(cell);
-const gridCells = graph.cells();
+const faceGraph = cellGraph('10x10');
+const face = faceGraph.makeOverlay('VF');
+const faceVar = face.toVar('face');
 
-// Each circle sits on a grid vertex, keyed by the top-left cell of the 2x2 it
-// constrains; the value is the clue digit.
+// Vertex circle clues from the puzzle's 10 numbered corner circles, keyed by
+// the top-left cell of the 2x2 block each circle sits on.
 const circleClues = {
-  R2C1: 4, R5C1: 3, R6C2: 2, R7C3: 4, R8C5: 1,
-  R2C5: 2, R1C3: 2, R4C6: 2, R7C7: 2, R5C8: 1,
+  R1C3: 2, R2C1: 4, R2C5: 2, R4C6: 2, R5C1: 3,
+  R5C8: 1, R6C2: 2, R7C3: 4, R7C7: 2, R8C5: 1,
 };
 
-// --- Shape domains: a cell may use an edge only if the neighbour exists, so
-// border cells can't take shapes that point off the grid.
-const ALL_SHAPES = [OFF, HORIZ, VERT, UL, UR, DL, DR];
-const shapeDomainConstraints = gridCells.map(cell => {
-  const { row, col } = parseCellId(cell);
-  const allowed = ALL_SHAPES.filter(s =>
-    !(row === 1 && usesUp(s)) && !(row === geometry.numRows && usesDown(s)) &&
-    !(col === 1 && usesLeft(s)) && !(col === geometry.numCols && usesRight(s)));
-  return new Given(shapeCell(cell), ...allowed);
+// Exterior ring faces (pinned OUT) and interior cell-center anchors (r, c in 2..8).
+const isBorderFace = fCell => {
+  const { row, col } = parseCellId(fCell);
+  return row === 1 || row === 10 || col === 1 || col === 10;
+};
+const borderFaces = faceGraph.cells().filter(isBorderFace);
+const interiorCenters = faceGraph.cells().filter(fCell => {
+  const { row, col } = parseCellId(fCell);
+  return row >= 2 && row <= 8 && col >= 2 && col <= 8;
 });
 
-// --- Global loop connectivity: the loop cells (shape != OFF) must form a
-// single orthogonally-connected region. `shape` is a whole grid layer (one
-// Var per cell), so ConnectedValues applies directly. This is CELL
-// connectivity, not edge/loop connectivity: the rules only forbid the loop
-// branching or crossing itself, not touching itself, so two disjoint loops
-// running cell-adjacent (without sharing a used edge) would still pass this
-// check. It is nonetheless a sound strengthening -- any genuine single loop
-// is cell-connected -- that rules out loop cells split into components that
-// never even touch.
-const loopConnectivity = new ConnectedValues('VS', [HORIZ, VERT, UL, UR, DL, DR]);
+const faceOrigin = face.cells()[0];
+const faceDomains = [
+  face.makeReplicate(new Given(faceOrigin, IN, OUT)),
+  face.makeReplicate(new Given(faceOrigin, OUT), face.at(borderFaces)),
+];
 
-// --- Edge agreement: neighbours must agree on the shared edge. A pure
-// 2-cell relation on the two cells' shapes: the first uses the edge towards
-// the second iff the second uses the edge back. `toB`/`toA` say whether a
-// shape uses that shared edge.
-const edgeAgreeKey = (toB, toA) =>
-  Pair.fnToKey((a, b) => toB(a) === toA(b), geometry.numValues);
-
-// --- Loop differences: two cells joined by a loop edge differ by at least 5.
-// Reads [shapeA, digitA, digitB]; `toB` says whether A uses the edge to B (edge
-// agreement guarantees B agrees), so we only constrain the digits when joined.
-const diffEdge = (toB) => NFA.encodeSpec({
-  startState: { phase: 'shape' },
+// Forbids degree-4 crossings/touching at a cell center by rejecting the two
+// 2x2 face checkerboards (IN, OUT, OUT, IN) and (OUT, IN, IN, OUT) while
+// permitting OFF (all equal), straight (2 adjacent equal), and turn (3+1).
+const noCheckerboard = NFA.encodeSpec({
+  startState: { phase: 'nw' },
   transition: (state, value) => {
-    if (state.phase === 'shape') return { phase: 'digitA', joined: toB(value) };
-    if (state.phase === 'digitA') return { phase: 'digitB', joined: state.joined, digitA: value };
-    if (!state.joined) return { done: true };
-    return Math.abs(state.digitA - value) >= 5 ? { done: true } : undefined;
+    const bit = value === IN ? 1 : value === OUT ? 0 : null;
+    if (bit === null) return undefined;
+    if (state.phase === 'nw') return { phase: 'ne', nw: bit };
+    if (state.phase === 'ne') {
+      return state.nw === bit ? { phase: 'ok' } : { phase: 'sw', nw: state.nw };
+    }
+    if (state.phase === 'sw') {
+      return bit !== state.nw ? { phase: 'se', forbid: state.nw } : { phase: 'ok' };
+    }
+    if (state.phase === 'se') {
+      return bit === state.forbid ? undefined : { phase: 'ok' };
+    }
+    return { phase: 'ok' };
   },
-  accept: ({ done }) => done === true,
+  accept: ({ phase }) => phase === 'ok',
 }, geometry.numValues);
 
-// Apply both to every right and down neighbour pair.
-const edgeRightKey = edgeAgreeKey(usesRight, usesLeft), edgeDownKey = edgeAgreeKey(usesDown, usesUp);
-const diffRight = diffEdge(usesRight), diffDown = diffEdge(usesDown);
-const edgeAndDiffConstraints = gridCells.flatMap(cell => {
+// Only interior cell centers (r, c in 2..8) have four unpinned faces; border
+// cell centers have two adjacent ring faces pinned OUT so cannot checkerboard.
+const noCrossings = face.makeReplicate(
+  new NFA(noCheckerboard, 'no-cross', ...face.at(faceGraph.block(makeCellId(1, 1), 2, 2))),
+  face.at(interiorCenters),
+);
+
+// German Whisper along used loop edges. Reads [faceA, faceB, digitA, digitB]:
+// when faceA !== faceB the shared edge is on the loop and |digitA - digitB| >= 5;
+// when faceA === faceB the edge is unused and the digits are unconstrained.
+const whisperEdge = NFA.encodeSpec({
+  startState: { phase: 'fA' },
+  transition: (state, value) => {
+    if (state.phase === 'fA') {
+      return value === IN || value === OUT ? { phase: 'fB', fA: value } : undefined;
+    }
+    if (state.phase === 'fB') {
+      if (value !== IN && value !== OUT) return undefined;
+      return value === state.fA ? { phase: 'skip' } : { phase: 'dA' };
+    }
+    if (state.phase === 'skip') return { phase: 'skip' };
+    if (state.phase === 'dA') {
+      return value === 5 ? undefined : { phase: 'dB', dA: value };
+    }
+    if (state.phase === 'dB') {
+      return Math.abs(state.dA - value) >= 5 ? { phase: 'done' } : undefined;
+    }
+    return undefined;
+  },
+  accept: ({ phase }) => phase === 'skip' || phase === 'done',
+}, geometry.numValues);
+
+// Horizontal edge (r,c)-(r,c+1) separates faces (r,c+1) and (r+1,c+1).
+// Vertical edge (r,c)-(r+1,c) separates faces (r+1,c) and (r+1,c+1).
+const loopWhispers = graph.cells().flatMap(cell => {
+  const { row, col } = parseCellId(cell);
   const right = graph.step(cell, 0, 1);
   const down = graph.step(cell, 1, 0);
   return [
-    ...(right ? [
-      new NFA(diffRight, 'diff-h', shapeCell(cell), cell, right),
-    ] : []),
-    ...(down ? [
-      new NFA(diffDown, 'diff-v', shapeCell(cell), cell, down),
-    ] : []),
+    ...(right ? [new NFA(
+      whisperEdge, 'loop-whisper-h',
+      faceVar.cell(row, col + 1),
+      faceVar.cell(row + 1, col + 1),
+      cell,
+      right,
+    )] : []),
+    ...(down ? [new NFA(
+      whisperEdge, 'loop-whisper-v',
+      faceVar.cell(row + 1, col),
+      faceVar.cell(row + 1, col + 1),
+      cell,
+      down,
+    )] : []),
   ];
 });
 
-const edgeAgreementConstraints = [
-  shape.makeReplicate(
-    new Pair(edgeRightKey, 'edge-h', shapeCell('R1C1'), shapeCell('R1C2')),
-    shape.at(gridCells.filter(cell => graph.step(cell, 0, 1)))),
-  shape.makeReplicate(
-    new Pair(edgeDownKey, 'edge-v', shapeCell('R1C1'), shapeCell('R2C1')),
-    shape.at(gridCells.filter(cell => graph.step(cell, 1, 0)))),
-];
-
-// --- Circle clues. Each vertex's clue does two things: at least one of the four
-// cells around it holds the clue digit (a Quad on that 2x2), and exactly that many
-// of the four cells are turns of the loop (a count over their shapes).
-const memo = (fn) => { const m = new Map(); return k => (m.has(k) ? m : m.set(k, fn(k))).get(k); };
+// Counts turns among the four cells around a vertex circle by scanning the 3x3
+// block of surrounding faces in row-major order. With checkerboards forbidden,
+// a cell is a loop turn iff an odd number of its four faces are IN (XOR = 1).
+// States track horizontal-pair XORs from the previous row and the running turn
+// count across TL (step 4), TR (step 5), BL (step 7), and BR (step 8).
+const memo = (fn) => {
+  const cache = new Map();
+  return k => (cache.has(k) ? cache : cache.set(k, fn(k))).get(k);
+};
 const turnsExactly = memo((target) => NFA.encodeSpec({
-  startState: { count: 0 },
-  transition: ({ count }, value) => {
-    const next = count + (isTurn(value) ? 1 : 0);
-    return next > target ? [] : { count: next };
+  startState: { step: 0 },
+  transition: (state, value) => {
+    const bit = value === IN ? 1 : value === OUT ? 0 : null;
+    if (bit === null) return undefined;
+    switch (state.step) {
+      case 0: return { step: 1, f00: bit };
+      case 1: return { step: 2, p0L: state.f00 ^ bit, f01: bit };
+      case 2: return { step: 3, p0L: state.p0L, p0R: state.f01 ^ bit };
+      case 3: return { step: 4, p0L: state.p0L, p0R: state.p0R, f10: bit };
+      case 4: {
+        const turns = state.p0L ^ state.f10 ^ bit;
+        if (turns > target) return undefined;
+        return { step: 5, turns, p0R: state.p0R, p1L: state.f10 ^ bit, f11: bit };
+      }
+      case 5: {
+        const turns = state.turns + (state.p0R ^ state.f11 ^ bit);
+        if (turns > target || turns + 2 < target) return undefined;
+        return { step: 6, turns, p1L: state.p1L, p1R: state.f11 ^ bit };
+      }
+      case 6: return { step: 7, turns: state.turns, p1L: state.p1L, p1R: state.p1R, f20: bit };
+      case 7: {
+        const turns = state.turns + (state.p1L ^ state.f20 ^ bit);
+        if (turns > target || turns + 1 < target) return undefined;
+        return { step: 8, turns, p1R: state.p1R, f21: bit };
+      }
+      case 8: {
+        const turns = state.turns + (state.p1R ^ state.f21 ^ bit);
+        return turns === target ? { step: 9 } : undefined;
+      }
+      default: return undefined;
+    }
   },
-  accept: ({ count }) => count === target,
+  accept: ({ step }) => step === 9,
 }, geometry.numValues));
-const circleConstraints = Object.entries(circleClues).flatMap(([topLeft, d]) => [
-  new Quad(topLeft, d),
-  new NFA(turnsExactly(d), 'circle-turns',
-    ...shape.at(graph.block(topLeft, 2, 2))),
-]);
+
+const circleRules = Object.entries(circleClues).flatMap(([topLeft, digit]) => {
+  const { row, col } = parseCellId(topLeft);
+  return [
+    new Quad(topLeft, digit),
+    new NFA(
+      turnsExactly(digit),
+      'circle-turns',
+      ...face.at(faceGraph.block(makeCellId(row, col), 3, 3)),
+    ),
+  ];
+});
 
 return [
   new Shape('9x9'),
+  // Given digit from the puzzle grid.
   new Given('R1C1', 6),
-  shape.toVar('shape'),
-  ...shapeDomainConstraints,
-  loopConnectivity,
-  ...edgeAgreementConstraints,
-  ...edgeAndDiffConstraints,
-  ...circleConstraints,
+  faceVar,
+  ...faceDomains,
+  new ConnectedValues('VF', IN),
+  new ConnectedValues('VF', OUT),
+  noCrossings,
+  ...loopWhispers,
+  ...circleRules,
 ];

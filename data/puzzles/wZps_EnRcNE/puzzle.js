@@ -3,256 +3,198 @@
 // Video: https://www.youtube.com/watch?v=wZps_EnRcNE
 // Source: https://sudokupad.app/9o9qq364b1
 
-// Rules encoded here, in full:
-//  - Normal sudoku: 1 to 9 once each in every row, column and 3x3 box.
-//  - Mid Loop: a single 1-cell-wide loop of orthogonally connected cells that
-//    does not branch and enters no cell more than once. It must pass through
-//    every grey dot -- a dot sits on the border between two cells, so the loop
-//    steps across that border -- and every dot must lie in the middle of a
-//    straight loop segment: the distance from the dot to the next turn along the
-//    loop is the same in both directions.
-//  - Ambiguous Kropki: two digits either side of a grey dot are consecutive or
-//    one is double the other; two digits in cells consecutive along the loop
-//    whose shared border carries no dot are neither.
-// Nothing is omitted. "1-cell-wide" describes the loop as a single chain of
-// cells and adds nothing beyond "does not branch or enter any cell more than
-// once": read instead as "no 2x2 block of the grid lies wholly on the loop" it
-// leaves the Mid Loop dots with no loop at all in this grid, so the loop is free
-// to run alongside itself.
+// Rules encoded (complete, no omissions):
+// - Normal 9x9 sudoku (digits 1-9 in every row, column, and 3x3 box).
+// - Mid Loop: a single 1-cell-wide orthogonal loop that does not branch or
+//   revisit cells; it passes through all 14 grey edge dots, and each dot sits
+//   at the midpoint of its straight loop segment (equal distance to the next
+//   turn in both directions).
+// - Ambiguous Kropki: digits separated by a grey dot are consecutive or in a
+//   1:2 ratio; adjacent digits along the loop not separated by a dot must not
+//   be consecutive or in a 1:2 ratio.
 
-// The alphabet is widened so the position counters below fit; the 81 grid cells
-// are pinned back to 1-9 with the domains.
-const NV = 11;
+const OFF = 1;
+const ON = 2;
 
-// Coprime moduli for the two position counters: a cycle of steps beside the loop
-// would need a length divisible by both, i.e. by 90, and the grid holds 81 cells.
-const MOD_A = 10, MOD_B = 9;
-const OFF = 1;      // counter value of a cell the loop misses
-const FIRST = 2;    // counter value of the seam cell
+const graph = cellGraph('9x9');
+const geometry = graph.gridGeometry();
 
-// Step values. A step is stored once, on the (a, b) pair built below, where a is
-// always the left or upper cell; FWD means the loop runs a->b and BWD b->a.
-const UNUSED = 1, FWD = 2, BWD = 3;
-
-// The fourteen drawn grey dots, each named by the two cells whose shared border
-// carries it (payload overlay circles, fill #dadada, centred on a cell border).
-const ROW_DOTS = [                    // on a vertical border, within one row
-  ['R1C8', 'R1C9'], ['R2C3', 'R2C4'], ['R3C1', 'R3C2'], ['R4C4', 'R4C5'],
-  ['R4C7', 'R4C8'], ['R5C7', 'R5C8'], ['R7C3', 'R7C4'], ['R9C3', 'R9C4'],
-  ['R9C7', 'R9C8'],
-];
-const COL_DOTS = [                    // on a horizontal border, within one column
-  ['R1C1', 'R2C1'], ['R3C2', 'R4C2'], ['R3C9', 'R4C9'], ['R6C1', 'R7C1'],
-  ['R7C7', 'R8C7'],
-];
-
-// The nine given digits.
-const GIVENS = [['R1C5', 2], ['R2C2', 1], ['R2C8', 9], ['R3C8', 3],
-['R4C3', 4], ['R4C6', 7], ['R5C9', 5], ['R7C2', 8], ['R7C8', 6]];
-
-const shape = new Shape('9x9', NV);
-const graph = cellGraph(shape);
-const gridCells = graph.cells();
-const posA = graph.makeOverlay('VA');     // loop position mod MOD_A
-const posB = graph.makeOverlay('VB');     // loop position mod MOD_B
-
-// --- Step variables -------------------------------------------------------
-// One Var per orthogonal grid border, recording whether the loop uses it and in
-// which direction. There is no separate membership layer: a cell is on the loop
-// exactly when its counters are not OFF.
-const steps = [];
-const stepsAt = new Map(gridCells.map(cell => [cell, []]));
-const stepIndex = new Map();
-for (const cell of gridCells) {
-  for (const [dRow, dCol] of [[0, 1], [1, 0]]) {
-    const other = graph.step(cell, dRow, dCol);
-    if (!other) continue;
-    const id = 'VS' + (steps.length + 1);
-    steps.push({ id, a: cell, b: other });
-    stepIndex.set(cell + '|' + other, id);
-    stepsAt.get(cell).push({ id, out: FWD, in: BWD });
-    stepsAt.get(other).push({ id, out: BWD, in: FWD });
-  }
-}
-const rowSteps = r => Array.from({ length: 8 },
-  (_, n) => stepIndex.get(makeCellId(r, n + 1) + '|' + makeCellId(r, n + 2)));
-const colSteps = c => Array.from({ length: 8 },
-  (_, n) => stepIndex.get(makeCellId(n + 1, c) + '|' + makeCellId(n + 2, c)));
-
-// The dot on the R3C1/R3C2 border puts R3C1 on the loop whatever the loop turns
-// out to be, so it can carry the counter seam: numbering starts there, and runs
-// out of it eastward along the border the dot forces onto the loop. Pinning that
-// direction leaves only one of the two numberings of the same loop.
-const SEAM = 'R3C1';
-const SEAM_OUT = stepIndex.get('R3C1|R3C2');
-
-const memo = new Map();
-const cached = (key, build) => {
-  if (!memo.has(key)) memo.set(key, build());
-  return memo.get(key);
+// Expanded 17x17 ON/OFF layer (VL) representing the loop:
+// odd-odd nodes are grid cells, odd-even and even-odd nodes are orthogonal
+// grid edges, and even-even nodes are corners (pinned OFF). Connectedness on
+// VL equals used-edge-graph connectedness, allowing the loop to run adjacent
+// to itself without admitting disjoint sub-loops.
+const layer = cellGraph('17x17~2~Raw').makeOverlay('VL');
+const loop = layer.toVar('loop');
+const node = (row, col) => loop.cell(row, col);
+const cellNode = (cell) => {
+  const { row, col } = parseCellId(cell);
+  return node(2 * row - 1, 2 * col - 1);
 };
-const isStepValue = v => v === UNUSED || v === FWD || v === BWD;
+const edgeNode = (a, b) => {
+  const pa = parseCellId(a);
+  const pb = parseCellId(b);
+  return node(pa.row + pb.row - 1, pa.col + pb.col - 1);
+};
 
-// --- Loop shape -----------------------------------------------------------
-// Per-cell machine: reads the cell's two counters, then every step it is an end
-// of. A cell off the loop takes OFF in both layers and uses no step; every other
-// cell is entered exactly once and left exactly once, which is degree two with
-// no branching and no revisiting. The step values a cell sees depend on whether
-// it is that step's a or b end, so the machine is keyed on that pattern.
-function cellNFA(incident) {
-  const sig = 'cell|' + incident.map(s => s.out).join(',');
-  return cached(sig, () => NFA.encodeSpec({
-    startState: { k: 0 },
-    transition: (s, value) => {
-      if (s.k === 0) return { k: 1, vis: value !== OFF, ins: 0, outs: 0 };
-      if (s.k === 1) {
-        if ((value !== OFF) !== s.vis) return undefined;
-        return { k: 2, vis: s.vis, ins: 0, outs: 0 };
-      }
-      const n = s.k - 2;
-      if (n >= incident.length) return undefined;
-      const next = { k: s.k + 1, vis: s.vis, ins: s.ins, outs: s.outs };
-      if (value === incident[n].in) next.ins++;
-      else if (value === incident[n].out) next.outs++;
-      else if (value !== UNUSED) return undefined;
-      if (next.ins > 1 || next.outs > 1) return undefined;
-      return next;
-    },
-    accept: s => s.k === 2 + incident.length &&
-      (s.vis ? (s.ins === 1 && s.outs === 1) : (s.ins === 0 && s.outs === 0)),
-  }, NV));
-}
-const loopShape = gridCells.map(cell => {
-  const incident = stepsAt.get(cell);
-  return new NFA(cellNFA(incident), 'loop-cell',
-    posA.at(cell), posB.at(cell), ...incident.map(s => s.id));
+// Givens transcribed from the 9 drawn given digits.
+const givens = [
+  ['R1C5', 2], ['R2C2', 1], ['R2C8', 9],
+  ['R3C8', 3], ['R4C3', 4], ['R4C6', 7],
+  ['R5C9', 5], ['R7C2', 8], ['R7C8', 6],
+].map(([cell, value]) => new Given(cell, value));
+
+// Grey dots transcribed from the 14 drawn edge-circle overlays.
+const dots = [
+  // Horizontal edges (9)
+  ['R1C8', 'R1C9'], ['R2C3', 'R2C4'], ['R3C1', 'R3C2'],
+  ['R4C4', 'R4C5'], ['R4C7', 'R4C8'], ['R5C7', 'R5C8'],
+  ['R7C3', 'R7C4'], ['R9C3', 'R9C4'], ['R9C7', 'R9C8'],
+  // Vertical edges (5)
+  ['R1C1', 'R2C1'], ['R3C2', 'R4C2'], ['R3C9', 'R4C9'],
+  ['R6C1', 'R7C1'], ['R7C7', 'R8C7'],
+];
+
+// Even-even nodes on the 17x17 layer are grid corners, never part of the loop.
+const cornerCells = Array.from({ length: 8 }, (_, r) =>
+  Array.from({ length: 8 }, (_, c) => node(2 * (r + 1), 2 * (c + 1)))
+).flat();
+const corners = layer.makeReplicate(new Given(node(1, 1), OFF), cornerCells);
+
+// Degree rule on VL: each cell node uses 2 incident edges if ON, or 0 if OFF.
+// States:
+// - phase 'vertex': awaiting the cell node value
+// - phase 'edges': counting ON incident edge nodes (capped at 2 if ON, 0 if OFF)
+const degreeSpec = NFA.encodeSpec({
+  startState: { phase: 'vertex', on: false, used: 0 },
+  transition: ({ phase, on, used }, value) => {
+    if (value !== OFF && value !== ON) return undefined;
+    if (phase === 'vertex') {
+      return { phase: 'edges', on: value === ON, used: 0 };
+    }
+    const nextUsed = used + (value === ON ? 1 : 0);
+    return nextUsed <= (on ? 2 : 0) ? { phase: 'edges', on, used: nextUsed } : undefined;
+  },
+  accept: ({ phase, on, used }) => phase === 'edges' && used === (on ? 2 : 0),
+}, geometry);
+
+const degrees = graph.cells().map(cell => {
+  const vertex = cellNode(cell);
+  return new NFA(degreeSpec, 'loop-degree', vertex, ...layer.neighbours(vertex));
 });
 
-// Position counters. Reads a step and then the two counters it joins: a used
-// step makes the arriving cell's counter one more than the leaving cell's,
-// modulo MOD. `skipFwd` / `skipBwd` are the seam exemption -- the single step
-// that arrives back at the seam is left free in whichever direction that is, so
-// the real loop can be numbered 1, 2, 3, ... around from the seam. The degree
-// rules above otherwise admit a disjoint union of cycles; a second cycle misses
-// the seam, so every one of its steps is constrained and its length would have
-// to be divisible by MOD_A and MOD_B alike.
-const nextPos = (v, mod) => FIRST + ((v - FIRST + 1) % mod);
-const counterNFA = (mod, skipFwd, skipBwd) => cached(
-  `counter|${mod}|${skipFwd}|${skipBwd}`, () => NFA.encodeSpec({
-    startState: { k: 0 },
-    transition: (s, value) => {
-      if (s.k === 0) return isStepValue(value) ? { k: 1, dir: value } : undefined;
-      if (s.k === 1) return { k: 2, dir: s.dir, a: value };
-      if (s.k !== 2) return undefined;
-      if (s.dir === UNUSED) return { done: true };
-      if (s.a === OFF || value === OFF) return undefined;
-      if (s.dir === FWD) {
-        return (skipFwd || value === nextPos(s.a, mod)) ? { done: true } : undefined;
-      }
-      return (skipBwd || s.a === nextPos(value, mod)) ? { done: true } : undefined;
-    },
-    accept: s => s.done === true,
-  }, NV));
-const counters = steps.flatMap(s => [
-  [posA, MOD_A], [posB, MOD_B],
-].map(([layer, mod]) => new NFA(
-  counterNFA(mod, s.b === SEAM, s.a === SEAM), 'loop-order',
-  s.id, layer.at(s.a), layer.at(s.b))));
-
-// "of orthogonally connected cells": the loop's cells are one orthogonally
-// connected group. It says less than the counters above -- two strands running
-// side by side are cell-connected without sharing a used border, so this alone
-// would not make them one loop -- but it is the sentence's own words.
-const connected = new ConnectedValues('VA', Array.from(
-  { length: NV - 1 }, (_, n) => n + 2));   // every value but OFF: on the loop
-
-// --- Mid Loop: a dot sits at the middle of its straight segment ------------
-// Scans the eight borders of one row (or column) in order. Before the dotted
-// border it carries the run of consecutively used borders ending at the current
-// one; the dotted border itself must be used, which is how the loop is made to
-// pass through the dot; after it, exactly that many further borders must be used
-// and then one unused (or the grid edge), which is where the loop turns. So the
-// straight run reaches the same distance either side of the dot.
-const midNFA = (pos) => cached(`mid|${pos}`, () => NFA.encodeSpec({
-  startState: { i: 0, phase: 'pre', run: 0, need: 0 },
-  transition: (s, value) => {
-    if (!isStepValue(value)) return undefined;
-    const used = value !== UNUSED;
-    const i = s.i + 1;
-    if (s.phase === 'done') return { i, phase: 'done', run: 0, need: 0 };
-    if (s.phase === 'post') {
-      if (s.need > 0) {
-        return used ? { i, phase: 'post', run: 0, need: s.need - 1 } : undefined;
-      }
-      return used ? undefined : { i, phase: 'done', run: 0, need: 0 };
-    }
-    if (i < pos) {
-      return { i, phase: 'pre', run: used ? s.run + 1 : 0, need: 0 };
-    }
-    if (!used) return undefined;
-    return { i, phase: 'post', run: 0, need: s.run };
+// Mid-loop symmetry around a dot edge. Input sequence: [a1, b1, ..., am, bm, stopper],
+// where (ai, bi) are symmetric edge nodes outward from the dot along its line
+// and stopper is the first edge on the longer side past the shorter side's grid
+// boundary (a 9-cell line has 8 edges, so one side is always strictly longer).
+// States:
+// - 'run': straight segment still extends outward; reading ai (or stopper)
+// - 'needOn': ai was ON, so bi must be ON to extend symmetrically
+// - 'needOff': ai (or stopper) was OFF; bi must be OFF to turn symmetrically
+// - 'done': straight segment already ended symmetrically; later edges are free
+const midLoopSpec = NFA.encodeSpec({
+  startState: 'run',
+  transition: (state, value) => {
+    if (value !== OFF && value !== ON) return undefined;
+    if (state === 'done') return 'done';
+    if (state === 'run') return value === ON ? 'needOn' : 'needOff';
+    if (state === 'needOn') return value === ON ? 'run' : undefined;
+    if (state === 'needOff') return value === OFF ? 'done' : undefined;
+    return undefined;
   },
-  accept: s => s.i === 8 &&
-    (s.phase === 'done' || (s.phase === 'post' && s.need === 0)),
-  maxDepth: 8,   // the eight borders of one row or column
-}, NV));
-const midLoop = [
-  ...ROW_DOTS.map(([left, right]) => {
-    const { row, col } = parseCellId(left);
-    return new NFA(midNFA(col), 'mid-loop', ...rowSteps(row));
-  }),
-  ...COL_DOTS.map(([above]) => {
-    const { row, col } = parseCellId(above);
-    return new NFA(midNFA(row), 'mid-loop', ...colSteps(col));
-  }),
-];
+  accept: (state) => state === 'done' || state === 'needOff',
+}, geometry);
 
-// --- Ambiguous Kropki -----------------------------------------------------
-// The two relations the grey dots assert, and the negative rule denies.
-const kropki = (x, y) => Math.abs(x - y) === 1 || x === 2 * y || y === 2 * x;
-const dotKey = Pair.fnToKey(kropki, NV);
-const greyDots = [...ROW_DOTS, ...COL_DOTS].map(
-  ([x, y]) => new Pair(dotKey, 'grey-dot', x, y));
+const inLayer = (r, c) => r >= 1 && r <= 17 && c >= 1 && c <= 17;
 
-// Reads a step then the two digits it joins; an unused step says nothing, so the
-// negative rule bites only on cells consecutive along the loop.
-const negativeNFA = cached('negative', () => NFA.encodeSpec({
-  startState: { k: 0 },
-  transition: (s, value) => {
-    if (s.k === 0) {
-      return isStepValue(value) ? { k: 1, used: value !== UNUSED } : undefined;
+const midLoopConstraints = dots.flatMap(([a, b]) => {
+  const pa = parseCellId(a);
+  const pb = parseCellId(b);
+  const er = pa.row + pb.row - 1;
+  const ec = pa.col + pb.col - 1;
+  const dr = pb.row - pa.row;
+  const dc = pb.col - pa.col;
+
+  const seq = [];
+  for (let step = 1; ; step++) {
+    const r1 = er - 2 * step * dr;
+    const c1 = ec - 2 * step * dc;
+    const r2 = er + 2 * step * dr;
+    const c2 = ec + 2 * step * dc;
+    const in1 = inLayer(r1, c1);
+    const in2 = inLayer(r2, c2);
+    if (in1 && in2) {
+      seq.push(node(r1, c1), node(r2, c2));
+    } else if (in1) {
+      seq.push(node(r1, c1));
+      break;
+    } else if (in2) {
+      seq.push(node(r2, c2));
+      break;
+    } else {
+      break;
     }
-    if (s.k === 1) return { k: 2, used: s.used, a: value };
-    if (s.k !== 2) return undefined;
-    if (!s.used) return { done: true };
-    return kropki(s.a, value) ? undefined : { done: true };
-  },
-  accept: s => s.done === true,
-}, NV));
-const dotted = new Set([...ROW_DOTS, ...COL_DOTS].map(([x, y]) => x + '|' + y));
-const negativeKropki = steps.filter(s => !dotted.has(s.a + '|' + s.b)).map(
-  s => new NFA(negativeNFA, 'no-dot', s.id, s.a, s.b));
+  }
 
-// --- Variables and domains ------------------------------------------------
-const range = (lo, hi) => Array.from({ length: hi - lo + 1 }, (_, n) => lo + n);
+  const symConstraint = seq.length === 1
+    ? new Given(seq[0], OFF)
+    : new NFA(midLoopSpec, 'mid-loop', ...seq);
+  return [new Given(node(er, ec), ON), symConstraint];
+});
+
+// Ambiguous Kropki predicate: consecutive or 1:2 ratio.
+const isKropki = (a, b) => Math.abs(a - b) === 1 || a === 2 * b || b === 2 * a;
+const kropkiKey = Pair.fnToKey(isKropki, geometry);
+
+const dotPairs = dots.map(([a, b]) => new Pair(kropkiKey, 'grey-dot', a, b));
+
+// Negative Kropki along undotted loop edges: [edgeNode, cellA, cellB].
+// States:
+// - phase 'edge': reading edgeNode; OFF skips digit check, ON activates it
+// - phase 'off' / 'off2': edge is OFF; consume cellA and cellB freely
+// - phase 'on': edge is ON; store cellA digit in `first`
+// - phase 'check': edge is ON; reject if cellB is Kropki with `first`
+// - phase 'accept': valid 3-cell assignment
+const nonKropkiOnLoopSpec = NFA.encodeSpec({
+  startState: { phase: 'edge', first: 0 },
+  transition: ({ phase, first }, value) => {
+    if (phase === 'edge') {
+      if (value === OFF) return { phase: 'off', first: 0 };
+      if (value === ON) return { phase: 'on', first: 0 };
+      return undefined;
+    }
+    if (phase === 'off') return { phase: 'off2', first: 0 };
+    if (phase === 'off2') return { phase: 'accept', first: 0 };
+    if (phase === 'on') return { phase: 'check', first: value };
+    if (phase === 'check') {
+      return !isKropki(first, value) ? { phase: 'accept', first: 0 } : undefined;
+    }
+    return undefined;
+  },
+  accept: ({ phase }) => phase === 'accept',
+}, geometry);
+
+const dotSet = new Set(dots.map(([a, b]) => `${a}-${b}`));
+const undottedEdges = graph.cells().flatMap(a => {
+  const pa = parseCellId(a);
+  return graph.neighbours(a)
+    .filter(b => {
+      const pb = parseCellId(b);
+      return pb.row > pa.row || (pb.row === pa.row && pb.col > pa.col);
+    })
+    .filter(b => !dotSet.has(`${a}-${b}`))
+    .map(b => new NFA(nonKropkiOnLoopSpec, 'no-kropki-edge', edgeNode(a, b), a, b));
+});
+
 return [
-  shape,
-  posA.toVar('loop position mod ' + MOD_A),
-  posB.toVar('loop position mod ' + MOD_B),
-  new Var('S', 'loop steps', steps.length),
-  graph.makeReplicate(new Given(gridCells[0], ...range(1, 9))),
-  // VA needs no domain of its own: the OFF sentinel plus the MOD_A residues is
-  // exactly the widened alphabet. The step Vars need none either -- the loop-cell
-  // machines accept nothing on them but unused / in / out.
-  posB.makeReplicate(new Given(posB.at(gridCells[0]), ...range(1, MOD_B + 1))),
-  new Given(posA.at(SEAM), FIRST),
-  new Given(posB.at(SEAM), FIRST),
-  new Given(SEAM_OUT, FWD),
-  ...GIVENS.map(([cell, value]) => new Given(cell, value)),
-  ...loopShape,
-  connected,
-  ...counters,
-  ...midLoop,
-  ...greyDots,
-  ...negativeKropki,
+  new Shape('9x9'),
+  ...givens,
+  loop,
+  layer.makeReplicate(new Given(node(1, 1), OFF, ON)),
+  corners,
+  ...degrees,
+  new ConnectedValues('VL', ON),
+  ...midLoopConstraints,
+  ...dotPairs,
+  ...undottedEdges,
 ];

@@ -3,289 +3,212 @@
 // Video: https://www.youtube.com/watch?v=JfvXbG4wSxg
 // Source: https://app.crackingthecryptic.com/sudoku/b6tTH63QF9
 
-// Rules encoded here, in the order the constraints appear below:
-//  - Normal sudoku.
-//  - A single non-intersecting loop runs through the centres of some cells.
-//  - The loop may not enter the ten cells holding a coloured square.
-//  - Green squares lie inside the loop, black squares outside; grey squares may
-//    be either, so they get no inside/outside constraint.
-//  - The digit in a coloured square is the number of times the loop cuts a cell
-//    border in one direction (north/south/east/west) from that square. Two
-//    squares have the direction drawn as an arrow; for the other eight the
-//    direction is unknown, so the clue is a disjunction over all four.
-//  - A clue outside a row/column sums the digits of the horizontal/vertical loop
-//    segment closest to that clue, including the two cells where the loop turns.
-// No rule is omitted.
+// Normal 9x9 sudoku plus a single non-intersecting orthogonal loop through cell
+// centres. Coloured squares (green, black, grey) may not lie on the loop; green
+// squares lie inside the loop, black outside, grey either side. Each coloured
+// square's digit counts how many cell borders the loop cuts along one cardinal
+// ray from that square (direction fixed where an arrow is drawn, otherwise any
+// of N/S/E/W). Outside clues sum the digits on the closest horizontal (for row
+// clues) or vertical (for column clues) loop segment in that lane, including
+// both turning endpoints.
 
-// --- Loop shape layer (VS): which of a cell's four edges the loop uses.
-const OFF = 1, HORIZ = 2, VERT = 3, UL = 4, UR = 5, DL = 6, DR = 7;
-const usesUp = s => s === VERT || s === UL || s === UR;
-const usesDown = s => s === VERT || s === DL || s === DR;
-const usesLeft = s => s === HORIZ || s === UL || s === DL;
-const usesRight = s => s === HORIZ || s === UR || s === DR;
-const ALL_SHAPES = [OFF, HORIZ, VERT, UL, UR, DL, DR];
-
-// --- Loop orientation layer (VD): which single edge the loop leaves by, once an
-// arbitrary travel direction is chosen. Orientation is not part of the puzzle;
-// it exists only so the position counters below can be defined.
-const D_NONE = 1, D_UP = 2, D_RIGHT = 3, D_DOWN = 4, D_LEFT = 5;
-const ALL_DIRS = [D_NONE, D_UP, D_RIGHT, D_DOWN, D_LEFT];
+const OFF = 1;
+const ON = 2;
 
 const graph = cellGraph('9x9');
 const geometry = graph.gridGeometry();
-const numValues = geometry.numValues;
-const gridCells = graph.cells();
 
-const shape = graph.makeOverlay('VS');
-const dir = graph.makeOverlay('VD');
-
-// Position counters, one layer per modulus (see "single loop" below). The
-// moduli are pairwise coprime and their lcm (280) exceeds the longest possible
-// loop, which is at most the 71 cells that are not coloured squares.
-const COUNTERS = [
-  { overlay: graph.makeOverlay('VA'), label: 'pos mod 5', mod: 5 },
-  { overlay: graph.makeOverlay('VB'), label: 'pos mod 7', mod: 7 },
-  { overlay: graph.makeOverlay('VC'), label: 'pos mod 8', mod: 8 },
-];
-// Each layer holds 1..mod for a loop cell plus one sentinel for an off-loop cell.
-const sentinelOf = mod => mod + 1;
-
-// A step to an orthogonal neighbour, with the shape predicate for "the loop uses
-// the edge crossed by this step" and the orientation codes for both endpoints.
-const STEPS = [
-  { dR: -1, dC: 0, code: D_UP, back: D_DOWN, uses: usesUp },
-  { dR: 1, dC: 0, code: D_DOWN, back: D_UP, uses: usesDown },
-  { dR: 0, dC: -1, code: D_LEFT, back: D_RIGHT, uses: usesLeft },
-  { dR: 0, dC: 1, code: D_RIGHT, back: D_LEFT, uses: usesRight },
-];
-// Right and down cover every orthogonal pair exactly once.
-const PAIR_STEPS = STEPS.filter(s => s.code === D_RIGHT || s.code === D_DOWN);
-
-const memo = (fn) => {
-  const m = new Map();
-  return (...args) => {
-    const k = JSON.stringify(args);
-    if (!m.has(k)) m.set(k, fn(...args));
-    return m.get(k);
-  };
+// Expanded 17x17 binary layer: odd-odd nodes are board cells, odd-even and
+// even-odd nodes are horizontal/vertical cell borders, even-even nodes are
+// corners (pinned OFF). Connected ON nodes with cell degree 0 or 2 form one
+// simple closed orthogonal loop that may touch itself along unused borders.
+const layer = cellGraph('17x17~2~Raw').makeOverlay('VL');
+const loop = layer.toVar('loop');
+const node = (row, col) => loop.cell(row, col);
+const cellNode = (cell) => {
+  const { row, col } = parseCellId(cell);
+  return node(2 * row - 1, 2 * col - 1);
 };
 
-// --- Drawn clues, transcribed from the puzzle's coloured squares and the
-// numbers printed outside the grid.
-const GREEN = ['R3C3', 'R8C2'];
-const GREY = ['R2C5', 'R2C8', 'R5C8', 'R7C7', 'R8C5'];
-const BLACK = ['R4C6', 'R6C4', 'R5C2'];
-const COLOURED = [...GREEN, ...GREY, ...BLACK];
-// The two coloured squares that also carry a drawn arrow, with its direction.
-const DRAWN_ARROWS = { R8C2: D_RIGHT, R5C2: D_UP };
-// Outside clues: [lane cells nearest-first, clue value].
-const OUTSIDE_CLUES = [
-  [graph.row(5), 12], [graph.row(6), 12],                       // left of R5, R6
-  ...[[3, 17], [5, 11], [6, 20], [8, 10], [9, 13]]              // right of R3..R9
-    .map(([r, v]) => [[...graph.row(r)].reverse(), v]),
-  ...[[1, 11], [3, 6], [6, 18], [7, 8]]                         // above C1..C7
-    .map(([c, v]) => [graph.column(c), v]),
-  ...[[3, 6], [4, 18], [7, 9]]                                  // below C3, C4, C7
-    .map(([c, v]) => [[...graph.column(c)].reverse(), v]),
+// Coloured square underlays: green (inside), black (outside), grey (either).
+const greenCells = ['R3C3', 'R8C2'];
+const blackCells = ['R4C6', 'R5C2', 'R6C4'];
+const greyCells = ['R2C5', 'R2C8', 'R5C8', 'R7C7', 'R8C5'];
+const colouredCells = [...greenCells, ...blackCells, ...greyCells];
+
+// Drawn clue arrows inside coloured squares.
+const givenArrows = {
+  R8C2: 'E',
+  R5C2: 'N',
+};
+
+// Outside text clues: [side, index (1-9), target sum].
+const outsideClues = [
+  ['top', 1, 11],
+  ['top', 3, 6],
+  ['top', 6, 18],
+  ['top', 7, 8],
+  ['bottom', 3, 6],
+  ['bottom', 4, 18],
+  ['bottom', 7, 9],
+  ['left', 5, 12],
+  ['left', 6, 12],
+  ['right', 3, 17],
+  ['right', 5, 11],
+  ['right', 6, 20],
+  ['right', 8, 10],
+  ['right', 9, 13],
 ];
 
-// --- Shape domains: a cell may only take a shape whose edges stay on the grid.
-const shapeDomains = gridCells.map(cell => {
+// Degree NFA over [cellNode, ...incidentEdgeNodes]:
+// state { on: null|boolean, used: 0..2 } checks ON uses 2 edges, OFF uses 0.
+const degreeSpec = NFA.encodeSpec({
+  startState: { on: null, used: 0 },
+  transition: ({ on, used }, value) => {
+    if (value !== OFF && value !== ON) return undefined;
+    if (on === null) return { on: value === ON, used };
+    const nextUsed = used + (value === ON ? 1 : 0);
+    return nextUsed <= (on ? 2 : 0) ? { on, used: nextUsed } : undefined;
+  },
+  accept: ({ on, used }) => on !== null && used === (on ? 2 : 0),
+}, geometry);
+
+const degrees = graph.cells().map(cell => {
+  const vertex = cellNode(cell);
+  return new NFA(degreeSpec, 'loop-degree', vertex, ...layer.neighbours(vertex));
+});
+
+const evenCoords = [2, 4, 6, 8, 10, 12, 14, 16];
+const cornerNodes = evenCoords.flatMap(r => evenCoords.map(c => node(r, c)));
+const blockedNodes = [...cornerNodes, ...colouredCells.map(cellNode)];
+
+// Inside/outside ray-casting: for an OFF cell (r, c), a ray west just above row
+// r's centre line meets the loop exactly at the vertical edges between row r-1
+// and row r in columns 1..c-1. State is crossing parity (0 = outside, 1 = inside).
+const paritySpec = (wantOdd) => NFA.encodeSpec({
+  startState: 0,
+  transition: (parity, value) => {
+    if (value === OFF) return parity;
+    if (value === ON) return 1 - parity;
+    return undefined;
+  },
+  accept: (parity) => parity === (wantOdd ? 1 : 0),
+}, geometry);
+
+const insideSpec = paritySpec(true);
+const outsideSpec = paritySpec(false);
+
+const westCrossings = (cell) => {
   const { row, col } = parseCellId(cell);
-  return new Given(shape.at(cell), ...ALL_SHAPES.filter(s =>
-    !(row === 1 && usesUp(s)) && !(row === geometry.numRows && usesDown(s)) &&
-    !(col === 1 && usesLeft(s)) && !(col === geometry.numCols && usesRight(s))));
-});
+  return Array.from({ length: col - 1 }, (_, i) => node(2 * (row - 1), 2 * (i + 1) - 1));
+};
 
-// --- Edge agreement: neighbours agree about their shared edge, which is what
-// makes the per-cell shapes join up into closed loops. Reads the two shapes;
-// `toB`/`toA` say whether each uses the shared edge.
-const edgeAgree = memo((stepCode) => {
-  const step = STEPS.find(s => s.code === stepCode);
-  const back = STEPS.find(s => s.code === step.back);
-  return Pair.fnToKey((a, b) => step.uses(a) === back.uses(b), numValues);
-});
-
-// --- Orientation: each edge the loop uses is left by exactly one of its two
-// cells, so every loop cell has one outgoing and one incoming edge.
-// Reads [shape(A), dir(A), dir(B)].
-const orientOne = memo((stepCode) => {
-  const step = STEPS.find(s => s.code === stepCode);
-  return NFA.encodeSpec({
-    startState: { phase: 0 },
-    transition: (state, value) => {
-      if (state.phase === 0) return { phase: 1, used: step.uses(value) };
-      if (state.phase === 1) {
-        return { phase: 2, used: state.used, aOut: value === step.code };
-      }
-      const bOut = value === step.back;
-      if (!state.used) return { done: true };
-      return state.aOut !== bOut ? { done: true } : undefined;
-    },
-    accept: ({ done }) => done === true,
-  }, numValues);
-});
-
-// dir(X) names an edge that shape(X) actually uses, and is D_NONE exactly off
-// the loop.
-const dirMatchesShape = Pair.fnToKey((s, d) => {
-  const step = STEPS.find(st => st.code === d);
-  return s === OFF ? d === D_NONE : !!step && step.uses(s);
-}, numValues);
-
-// --- Single loop. Shapes plus edge agreement give a disjoint union of closed
-// loops; orientation turns that into a disjoint union of directed cycles. The
-// counters then rule out every cycle but one: each cell's counter is its
-// predecessor's plus one, modulo the layer's modulus, except at one seam cell,
-// so a cycle avoiding the seam would need a length divisible by all three
-// moduli. The seam is R8C1, which the green square at R8C2 forces onto the loop
-// (see the inside/outside parity constraint below), and its outgoing edge is
-// pinned north to fix the otherwise free travel direction.
-const SEAM = 'R8C1';
-// Reads [dir(A), dir(B), counter(A), counter(B)] for one neighbouring pair.
-const counterRule = memo((stepCode, mod, seamIsA, seamIsB) => {
-  const step = STEPS.find(s => s.code === stepCode);
-  return NFA.encodeSpec({
-    startState: { phase: 0 },
-    transition: (state, value) => {
-      if (state.phase === 0) return { phase: 1, aToB: value === step.code };
-      if (state.phase === 1) {
-        return { phase: 2, aToB: state.aToB, bToA: value === step.back };
-      }
-      if (state.phase === 2) {
-        return { phase: 3, aToB: state.aToB, bToA: state.bToA, countA: value };
-      }
-      if (state.aToB && !seamIsB && value !== (state.countA % mod) + 1) return undefined;
-      if (state.bToA && !seamIsA && state.countA !== (value % mod) + 1) return undefined;
-      return { done: true };
-    },
-    accept: ({ done }) => done === true,
-  }, numValues);
-});
-
-const loopStructure = [
-  shape.toVar('loop shape'),
-  dir.toVar('loop direction'),
-  ...COUNTERS.map(({ overlay, label }) => overlay.toVar(label)),
-  ...shapeDomains,
-  dir.makeReplicate(new Given(dir.cells()[0], ...ALL_DIRS)),
-  ...COUNTERS.map(({ overlay, mod }) => overlay.makeReplicate(new Given(
-    overlay.cells()[0],
-    ...Array.from({ length: sentinelOf(mod) }, (_, i) => i + 1)))),
-  ...gridCells.map(cell => new Pair(
-    dirMatchesShape, 'dir-shape', shape.at(cell), dir.at(cell))),
-  ...PAIR_STEPS.map(step => shape.makeReplicate(
-    new Pair(edgeAgree(step.code), 'edge',
-      ...shape.at(['R1C1', graph.step('R1C1', step.dR, step.dC)])),
-    shape.at(gridCells.filter(c => graph.step(c, step.dR, step.dC))))),
-  ...gridCells.flatMap(cell => PAIR_STEPS.flatMap(step => {
-    const other = graph.step(cell, step.dR, step.dC);
-    if (!other) return [];
-    return [
-      new NFA(orientOne(step.code), 'orient',
-        shape.at(cell), ...dir.at([cell, other])),
-      ...COUNTERS.map(({ overlay, mod }) => new NFA(
-        counterRule(step.code, mod, cell === SEAM, other === SEAM), 'pos',
-        ...dir.at([cell, other]), ...overlay.at([cell, other]))),
-    ];
-  })),
-  // Off-loop cells hold the sentinel, loop cells hold a real counter value.
-  ...COUNTERS.flatMap(({ overlay, mod }) => {
-    const key = Pair.fnToKey(
-      (s, c) => (s === OFF) === (c === sentinelOf(mod)), numValues);
-    return gridCells.map(cell => new Pair(
-      key, 'pos-off', shape.at(cell), overlay.at(cell)));
-  }),
-  new ConnectedValues('VS', ALL_SHAPES.filter(s => s !== OFF)),
-  new Given(dir.at(SEAM), D_UP),
-  ...COUNTERS.map(({ overlay }) => new Given(overlay.at(SEAM), 1)),
+const enclosureConstraints = [
+  ...greenCells.map(cell => new NFA(insideSpec, 'inside-loop', ...westCrossings(cell))),
+  ...blackCells.map(cell => new NFA(outsideSpec, 'outside-loop', ...westCrossings(cell))),
 ];
 
-// --- The loop may not enter a coloured square.
-const colouredCellsOffLoop = COLOURED.map(
-  cell => new Given(shape.at(cell), OFF));
+// Coloured-square border-cut count along a cardinal ray. Edges encode OFF=1,
+// ON=2, so sum(edges) - digit = edges.length iff count(ON) === digit.
+// Rays with 0 borders cannot match any sudoku digit 1-9 and are omitted.
+const rayEdges = (cell, dir) => {
+  const { row, col } = parseCellId(cell);
+  if (dir === 'N') {
+    return Array.from({ length: Math.max(0, row - 2) }, (_, i) => node(2 * (i + 1), 2 * col - 1));
+  }
+  if (dir === 'S') {
+    return Array.from({ length: Math.max(0, 8 - row) }, (_, i) => node(2 * (row + 1 + i), 2 * col - 1));
+  }
+  if (dir === 'W') {
+    return Array.from({ length: Math.max(0, col - 2) }, (_, i) => node(2 * row - 1, 2 * (i + 1)));
+  }
+  return Array.from({ length: Math.max(0, 8 - col) }, (_, i) => node(2 * row - 1, 2 * (col + 1 + i)));
+};
 
-// --- Inside/outside. A ray cast west from a cell just above its centre line
-// meets the loop only where a cell of that row uses its north edge, so the loop
-// encloses the cell exactly when that count, over the cells from column 1 up to
-// and including it, is odd.
-const parity = memo((want) => NFA.encodeSpec({
-  startState: { p: 0 },
-  transition: ({ p }, value) => ({ p: (p + (usesUp(value) ? 1 : 0)) % 2 }),
-  accept: ({ p }) => p === want,
-}, numValues));
-const insideOutside = [
-  ...GREEN.map(cell => new NFA(parity(1), 'inside',
-    ...shape.at(graph.ray(cell, 0, -1)))),
-  ...BLACK.map(cell => new NFA(parity(0), 'outside',
-    ...shape.at(graph.ray(cell, 0, -1)))),
-];
+const rayCountConstraint = (cell, dir) => {
+  const edges = rayEdges(cell, dir);
+  return edges.length > 0 ? new Sum(edges.length, [cell, -1], ...edges) : null;
+};
 
-// --- Coloured square counts. Travelling away from the square in one direction,
-// each cell border the loop cuts is a loop edge lying across that border, so the
-// count is over the ray cells that use their edge back towards the square.
-const borderCount = memo((stepCode) => {
-  const step = STEPS.find(s => s.code === stepCode);
-  const back = STEPS.find(s => s.code === step.back);
-  return NFA.encodeSpec({
-    startState: { target: null, count: 0 },
-    transition: ({ target, count }, value) => {
-      if (target === null) return { target: value, count: 0 };  // the square's digit
-      const next = count + (back.uses(value) ? 1 : 0);
-      return next > target ? [] : { target, count: next };
-    },
-    accept: ({ target, count }) => target !== null && count === target,
-  }, numValues);
-});
-const countClue = (cell, step) => new NFA(borderCount(step.code), 'border-count',
-  cell, ...shape.at(graph.ray(cell, step.dR, step.dC).slice(1)));
-const squareCounts = COLOURED.map(cell => {
-  const drawn = DRAWN_ARROWS[cell];
-  if (drawn !== undefined) return countClue(cell, STEPS.find(s => s.code === drawn));
-  // No arrow is drawn, so the rules leave the direction to be determined.
-  return new Or(STEPS.map(step => countClue(cell, step)));
+const castleClues = colouredCells.map(cell => {
+  if (givenArrows[cell]) {
+    return rayCountConstraint(cell, givenArrows[cell]);
+  }
+  const branches = ['N', 'S', 'E', 'W']
+    .map(dir => rayCountConstraint(cell, dir))
+    .filter(Boolean);
+  return new Or(branches);
 });
 
-// --- Outside clues. Scanning the lane away from the clue, the first cell whose
-// shape continues in that direction opens the closest straight loop segment,
-// and the segment closes at the first cell after it that does not. Reads the
-// lane as alternating [shape, digit] and totals the digits of that segment.
-const laneSum = memo((stepCode, target) => {
-  const step = STEPS.find(s => s.code === stepCode);
-  return NFA.encodeSpec({
-    startState: { phase: 'shape', status: 'before', sum: 0 },
-    transition: (state, value) => {
-      if (state.phase === 'shape') {
-        const onward = step.uses(value);
-        if (state.status === 'before') {
-          return { phase: 'digit', status: onward ? 'in' : 'before', sum: state.sum, take: onward };
+// Closest loop-segment sum NFA over alternating [cell_1, edge_1, ..., edge_8, cell_9]:
+// - seek: before the first ON edge; next symbol is a cell digit
+// - seek_e(prev): holding cell digit prev while checking the following edge
+// - in_c(sum): inside the closest segment; next symbol is a cell digit to add
+// - in_e(sum): inside the closest segment after adding a cell; next symbol is
+//   the following edge (ON continues, OFF closes and verifies sum === target)
+// - done: closest segment matched target; ignore the rest of the lane
+const segmentSumSpec = (target) => NFA.encodeSpec({
+  startState: { phase: 'seek' },
+  transition: (state, value) => {
+    switch (state.phase) {
+      case 'seek':
+        return { phase: 'seek_e', prev: value };
+      case 'seek_e':
+        if (value === OFF) return { phase: 'seek' };
+        if (value === ON) {
+          return state.prev < target ? { phase: 'in_c', sum: state.prev } : undefined;
         }
-        if (state.status === 'in') {
-          return { phase: 'digit', status: onward ? 'in' : 'last', sum: state.sum, take: true };
-        }
-        return { phase: 'digit', status: 'done', sum: state.sum, take: false };
+        return undefined;
+      case 'in_c': {
+        const sum = state.sum + value;
+        return sum <= target ? { phase: 'in_e', sum } : undefined;
       }
-      const sum = state.sum + (state.take ? value : 0);
-      if (sum > target) return undefined;
-      return { phase: 'shape', status: state.status === 'last' ? 'done' : state.status, sum };
-    },
-    accept: ({ phase, status, sum }) =>
-      phase === 'shape' && status === 'done' && sum === target,
-  }, numValues);
-});
-const outsideSums = OUTSIDE_CLUES.map(([lane, value]) => {
-  const from = parseCellId(lane[0]), to = parseCellId(lane[1]);
-  const step = STEPS.find(s => s.dR === Math.sign(to.row - from.row)
-    && s.dC === Math.sign(to.col - from.col));
-  return new NFA(laneSum(step.code, value), 'outside-sum',
-    ...lane.flatMap(cell => [shape.at(cell), cell]));
+      case 'in_e':
+        if (value === ON) return state.sum < target ? { phase: 'in_c', sum: state.sum } : undefined;
+        if (value === OFF) return state.sum === target ? { phase: 'done' } : undefined;
+        return undefined;
+      case 'done':
+        return state;
+    }
+  },
+  accept: (state) => state.phase === 'done' || (state.phase === 'in_e' && state.sum === target),
+}, geometry);
+
+const laneSequence = (side, index) => {
+  const cells = [];
+  const edges = [];
+  for (let i = 1; i <= 9; i++) {
+    if (side === 'top') {
+      cells.push(makeCellId(i, index));
+      if (i < 9) edges.push(node(2 * i, 2 * index - 1));
+    } else if (side === 'bottom') {
+      cells.push(makeCellId(10 - i, index));
+      if (i < 9) edges.push(node(2 * (9 - i), 2 * index - 1));
+    } else if (side === 'left') {
+      cells.push(makeCellId(index, i));
+      if (i < 9) edges.push(node(2 * index - 1, 2 * i));
+    } else {
+      cells.push(makeCellId(index, 10 - i));
+      if (i < 9) edges.push(node(2 * index - 1, 2 * (9 - i)));
+    }
+  }
+  return cells.flatMap((c, i) => (i < edges.length ? [c, edges[i]] : [c]));
+};
+
+const specByTarget = new Map();
+const outsideConstraints = outsideClues.map(([side, index, target]) => {
+  if (!specByTarget.has(target)) specByTarget.set(target, segmentSumSpec(target));
+  return new NFA(specByTarget.get(target), `seg-${target}`, ...laneSequence(side, index));
 });
 
 return [
   new Shape('9x9'),
-  ...loopStructure,
-  ...colouredCellsOffLoop,
-  ...insideOutside,
-  ...squareCounts,
-  ...outsideSums,
+  loop,
+  layer.makeReplicate(new Given(node(1, 1), OFF, ON)),
+  layer.makeReplicate(new Given(node(1, 1), OFF), blockedNodes),
+  ...degrees,
+  new ConnectedValues('VL', ON),
+  ...enclosureConstraints,
+  ...castleClues,
+  ...outsideConstraints,
 ];

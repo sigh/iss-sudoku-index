@@ -3,178 +3,199 @@
 // Video: https://www.youtube.com/watch?v=Xg9radRLT8s
 // Source: http://pzv.jp/p.html?mashu/12/5/0000479c9220410c0000
 
-// Masyu, 12x5. Draw a single loop through the centres of some cells, moving
-// orthogonally, that never crosses or branches. The loop must pass through
-// every circle: a white circle is a straight with a turn in at least one
-// loop-neighbour; a black circle is a turn with a straight in both
-// loop-neighbours. Not every cell needs to be on the loop.
-
-// The grid has no digit/Sudoku layer at all: every cell's only state is a
-// "shape" code, held directly on the main (Raw) grid -- OFF, or one of six
-// on-loop shapes recording which two of the cell's four edges the loop uses
-// there (a straight or a turn). Degree comes from each cell's own shape code
-// (0 for OFF, 2 for any on-loop code), so branching is impossible by
-// construction; edge-agreement `Pair`s make neighbouring cells' codes join up
-// consistently across the edge between them. `ConnectedValues` over the
-// on-loop codes then requires every on-loop cell to form one connected cell
-// region.
+// Standard Masyu rules (genre 'mashu' / 'Masyu', no Sudoku layer):
+//   (1) Draw a single closed, non-branching, non-crossing loop through the
+//       centres of some cells of the 5x12 grid, stepping orthogonally. The
+//       loop may run alongside itself in adjacent cells.
+//   (2) Every white circle must be passed straight through, with a 90-degree
+//       turn in at least one of the two cells visited on either side of it.
+//   (3) Every black circle must be turned on (90 degrees), and the loop must
+//       go straight through both of the cells visited on either side of it.
+// No rules are omitted.
 //
-// This narrows but does not fully close "a single loop": the rules forbid
-// the loop crossing or branching, not touching, so two loop pieces could run
-// cell-adjacent without sharing a used edge and still satisfy
-// `ConnectedValues` while remaining two loops -- same residual as
-// `59ojfgCC-tM.2` (Yajilin) and `VCPmKKtMbTc` (Modular Masyu), blocker #1117.
+// Each 5x12 Raw board cell holds a loop shape code (1..7): OFF, straight
+// HORIZ/VERT, or one of the four 90-degree turns UL/UR/DL/DR. To close the
+// single loop without forbidding adjacent parallel strands, an expanded 9x23
+// binary Var layer VL subdivides the board: odd-odd nodes represent cells,
+// odd-even and even-odd nodes represent horizontal/vertical grid edges, and
+// even-even nodes are fixed-OFF corners. Tying adjacent cells to their shared
+// edge node enforces edge agreement, so the ON nodes of VL are the exact
+// 1-subdivision of the 2-regular used-edge graph; ConnectedValues on VL=ON
+// therefore enforces a single non-empty simple cycle.
 
 const OFF = 1, HORIZ = 2, VERT = 3, UL = 4, UR = 5, DL = 6, DR = 7;
 const ALL_SHAPES = [OFF, HORIZ, VERT, UL, UR, DL, DR];
-const ON_LOOP = [HORIZ, VERT, UL, UR, DL, DR];
-const TURN_CODES = [UL, UR, DL, DR];
+const NODE_OFF = 1, NODE_ON = 2;
+
 const usesUp = s => s === VERT || s === UL || s === UR;
 const usesDown = s => s === VERT || s === DL || s === DR;
 const usesLeft = s => s === HORIZ || s === UL || s === DL;
 const usesRight = s => s === HORIZ || s === UR || s === DR;
-const isTurn = s => TURN_CODES.includes(s);
+const isTurn = s => s >= UL;
 
-const gridShape = new Shape('5x12', 7, 'Raw');
-const graph = cellGraph(gridShape);
-const geometry = graph.gridGeometry();
+const ROWS = 5, COLS = 12;
+const shape = new Shape(`${ROWS}x${COLS}`, 7, 'Raw');
+const graph = cellGraph(shape);
 const gridCells = graph.cells();
 
-// Circle positions, transcribed from the source's own clue table.
-const WHITE = [
+// 15 circle clues (1-indexed [row, col]), transcribed from the source clue table.
+const WHITE_CIRCLES = [
   [2, 2], [2, 3], [2, 6], [2, 7], [2, 10], [2, 11],
   [3, 1],
   [4, 2], [4, 3], [4, 6], [4, 10], [4, 11],
 ].map(([r, c]) => makeCellId(r, c));
-const BLACK = [[2, 5], [3, 6], [3, 9]].map(([r, c]) => makeCellId(r, c));
+
+const BLACK_CIRCLES = [
+  [2, 5],
+  [3, 6], [3, 9],
+].map(([r, c]) => makeCellId(r, c));
+
+// Border cells cannot use edges leading off the 5x12 grid.
+const borderDomains = gridCells.flatMap(cell => {
+  const { row, col } = parseCellId(cell);
+  const allowed = ALL_SHAPES.filter(s =>
+    !(row === 1 && usesUp(s)) && !(row === ROWS && usesDown(s)) &&
+    !(col === 1 && usesLeft(s)) && !(col === COLS && usesRight(s)));
+  return allowed.length < ALL_SHAPES.length ? [new Given(cell, ...allowed)] : [];
+});
+
+// Expanded 9x23 subdivision layer: (2r-1, 2c-1) = cell, (2r-1, 2c) = right edge,
+// (2r, 2c-1) = down edge, (2r, 2c) = fixed-OFF corner.
+const EXP_ROWS = 2 * ROWS - 1;
+const EXP_COLS = 2 * COLS - 1;
+const layer = cellGraph(`${EXP_ROWS}x${EXP_COLS}~7~Raw`).makeOverlay('VL');
+const loopVar = layer.toVar('loop subdivision');
+const layerNode = (r, c) => loopVar.cell(r, c);
+
+const cornerNodes = layer.cells().filter(id => {
+  const { row, col } = parseCellId(layer.gridAt(id));
+  return row % 2 === 0 && col % 2 === 0;
+});
+
+const layerDomains = [
+  layer.makeReplicate(new Given(layerNode(1, 1), NODE_OFF, NODE_ON)),
+  layer.makeReplicate(new Given(layerNode(1, 1), NODE_OFF), cornerNodes),
+];
+
+// Pair keys tying a board shape code to a binary VL node (NODE_ON iff pred holds).
+const tieKey = pred => Pair.fnToKey((s, flag) => pred(s) === (flag === NODE_ON), shape);
+const keyOnLoop = tieKey(s => s !== OFF);
+const keyRight = tieKey(usesRight);
+const keyLeft = tieKey(usesLeft);
+const keyDown = tieKey(usesDown);
+const keyUp = tieKey(usesUp);
+
+// Each board cell ties to its subdivision cell node and to its incident edge nodes.
+// Sharing an edge node between two adjacent cells enforces edge agreement.
+const subdivisionLinks = gridCells.flatMap(cell => {
+  const { row: r, col: c } = parseCellId(cell);
+  const right = graph.step(cell, 0, 1);
+  const down = graph.step(cell, 1, 0);
+  const rightEdge = right ? layerNode(2 * r - 1, 2 * c) : null;
+  const downEdge = down ? layerNode(2 * r, 2 * c - 1) : null;
+  return [
+    new Pair(keyOnLoop, 'cell-on', cell, layerNode(2 * r - 1, 2 * c - 1)),
+    ...(right ? [
+      new Pair(keyRight, 'edge-r', cell, rightEdge),
+      new Pair(keyLeft, 'edge-l', right, rightEdge),
+    ] : []),
+    ...(down ? [
+      new Pair(keyDown, 'edge-d', cell, downEdge),
+      new Pair(keyUp, 'edge-u', down, downEdge),
+    ] : []),
+  ];
+});
 
 const DIRS = ['up', 'down', 'left', 'right'];
-const usesDir = { up: usesUp, down: usesDown, left: usesLeft, right: usesRight };
 const dirStep = { up: [-1, 0], down: [1, 0], left: [0, -1], right: [0, 1] };
+const usesDir = { up: usesUp, down: usesDown, left: usesLeft, right: usesRight };
+const oppositeUses = { up: usesDown, down: usesUp, left: usesRight, right: usesLeft };
 const presentDirs = cell => DIRS.filter(d => graph.step(cell, ...dirStep[d]));
 
-// A group-domain Replicate: one Given template stamped over every target
-// cell, target cells located on the main grid.
-const replicateGiven = (targets, ...values) => new Replicate(
-  [new Given(targets[0], ...values)],
-  Replicate.encodeTargetCells(targets, targets[0], graph),
-  targets[0]);
-// An irregular Replicate: one 2-cell Pair template, shifted onto every
-// target's own (cell, offset-neighbour) pair.
-const replicatePair = (targets, step, key, label) => new Replicate(
-  [new Pair(key, label, targets[0], graph.step(targets[0], ...step))],
-  Replicate.encodeTargetCells(targets, targets[0], graph),
-  targets[0]);
-
-// --- Shape domains: every cell starts with the unrestricted 7-value domain
-// (one Replicate over the whole grid), narrowed at border cells by
-// intersecting a Given that drops any shape pointing off the grid. Circle
-// cells get a further intersecting Given below (white: straight; black:
-// turn); a circle on the border (R3C1) is settled by the intersection of
-// both -- e.g. R3C1 has no left neighbour, so HORIZ is already excluded by
-// the border Given, leaving VERT as its only straight option.
-const isBorder = cell => {
-  const { row, col } = parseCellId(cell);
-  return row === 1 || row === geometry.numRows || col === 1 || col === geometry.numCols;
-};
-const borderCells = gridCells.filter(isBorder);
-const shapeDomains = [
-  replicateGiven(gridCells, ...ALL_SHAPES),
-  ...borderCells.map(cell => {
-    const { row, col } = parseCellId(cell);
-    const allowed = ALL_SHAPES.filter(s =>
-      !(row === 1 && usesUp(s)) && !(row === geometry.numRows && usesDown(s)) &&
-      !(col === 1 && usesLeft(s)) && !(col === geometry.numCols && usesRight(s)));
-    return new Given(cell, ...allowed);
-  }),
-];
-
-// Every circle is on the loop: white circles are straight, black circles turn.
-const circleDomains = [
-  ...WHITE.map(cell => new Given(cell, HORIZ, VERT)),
-  ...BLACK.map(cell => new Given(cell, ...TURN_CODES)),
-];
-
-// --- Edge agreement: neighbours must agree on their shared edge -- one uses
-// it towards the other iff the other uses it back. Every cell with a right
-// (respectively down) neighbour gets the identical relation, so each
-// direction is one Replicate over all such cells.
-const edgeAgreeKey = (toB, toA) =>
-  Pair.fnToKey((a, b) => toB(a) === toA(b), geometry);
-const edgeRightKey = edgeAgreeKey(usesRight, usesLeft);
-const edgeDownKey = edgeAgreeKey(usesDown, usesUp);
-const rightNeighbourCells = gridCells.filter(cell => graph.step(cell, 0, 1));
-const downNeighbourCells = gridCells.filter(cell => graph.step(cell, 1, 0));
-const edgeRules = [
-  replicatePair(rightNeighbourCells, [0, 1], edgeRightKey, 'edge-h'),
-  replicatePair(downNeighbourCells, [1, 0], edgeDownKey, 'edge-v'),
-];
-
-// --- Black circle: must turn, and go straight through the cell on each side
-// (the neighbour in each used direction continues in the same axis).
-function blackMachine(dirs) {
-  return NFA.encodeSpec({
-    startState: { phase: 'shape' },
-    transition: (state, value) => {
-      if (state.phase === 'done') return { phase: 'done' };   // absorb extra symbols
-      if (state.phase === 'shape') {
-        if (!isTurn(value)) return undefined;
-        return { phase: 'dir', idx: 0, shapeVal: value };
-      }
-      const dir = dirs[state.idx];
-      if (usesDir[dir](state.shapeVal)) {
-        const axis = (dir === 'up' || dir === 'down') ? VERT : HORIZ;
-        if (value !== axis) return undefined;
-      }
-      const idx = state.idx + 1;
-      return idx < dirs.length ? { phase: 'dir', idx, shapeVal: state.shapeVal } : { phase: 'done' };
-    },
-    accept: (state) => state.phase === 'done',
-  }, geometry);
+// White circle NFA over [center, ...presentNeighbours]: center is HORIZ or VERT
+// with both endpoints on-grid, both loop-adjacent neighbours connect back, and
+// at least one of those two neighbours is a turn.
+const whiteSpecs = new Map();
+function whiteSpecFor(dirs) {
+  const key = dirs.join(',');
+  if (!whiteSpecs.has(key)) {
+    const hasHoriz = dirs.includes('left') && dirs.includes('right');
+    const hasVert = dirs.includes('up') && dirs.includes('down');
+    whiteSpecs.set(key, NFA.encodeSpec({
+      startState: { phase: 'center' },
+      transition: (state, value) => {
+        if (state.phase === 'center') {
+          if (value === HORIZ && hasHoriz) return { phase: 'dir', idx: 0, axis: 'h', sawTurn: false };
+          if (value === VERT && hasVert) return { phase: 'dir', idx: 0, axis: 'v', sawTurn: false };
+          return undefined;
+        }
+        if (state.phase !== 'dir') return undefined;
+        const dir = dirs[state.idx];
+        const onAxis = (state.axis === 'h' && (dir === 'left' || dir === 'right')) ||
+          (state.axis === 'v' && (dir === 'up' || dir === 'down'));
+        if (onAxis && !oppositeUses[dir](value)) return undefined;
+        const sawTurn = state.sawTurn || (onAxis && isTurn(value));
+        const idx = state.idx + 1;
+        if (idx < dirs.length) return { phase: 'dir', idx, axis: state.axis, sawTurn };
+        return sawTurn ? { phase: 'done' } : undefined;
+      },
+      accept: state => state.phase === 'done',
+    }, shape));
+  }
+  return whiteSpecs.get(key);
 }
-const blackRules = BLACK.map(cell => {
+
+const whiteRules = WHITE_CIRCLES.map(cell => {
   const dirs = presentDirs(cell);
-  const neighbourCells = dirs.map(d => graph.step(cell, ...dirStep[d]));
-  return new NFA(blackMachine(dirs), 'black-straight-sides', cell, ...neighbourCells);
+  const neighbours = dirs.map(d => graph.step(cell, ...dirStep[d]));
+  return new NFA(whiteSpecFor(dirs), 'masyu-white', cell, ...neighbours);
 });
 
-// --- White circle: must go straight, and turn on at least one side.
-function whiteMachine(dirs) {
-  return NFA.encodeSpec({
-    startState: { phase: 'shape' },
-    transition: (state, value) => {
-      if (state.phase === 'done') return { phase: 'done' };   // absorb extra symbols
-      if (state.phase === 'shape') {
-        if (value !== HORIZ && value !== VERT) return undefined;
-        return { phase: 'dir', idx: 0, shapeVal: value, sawTurn: false };
-      }
-      const dir = dirs[state.idx];
-      const used = usesDir[dir](state.shapeVal);
-      const sawTurn = state.sawTurn || (used && isTurn(value));
-      const idx = state.idx + 1;
-      if (idx < dirs.length) return { phase: 'dir', idx, shapeVal: state.shapeVal, sawTurn };
-      return sawTurn ? { phase: 'done' } : undefined;
-    },
-    accept: (state) => state.phase === 'done',
-  }, geometry);
+// Black circle NFA over [center, ...presentNeighbours]: center is a turn whose
+// two used directions are on-grid, and the neighbour in each used direction goes
+// straight along that same axis.
+const blackSpecs = new Map();
+function blackSpecFor(dirs) {
+  const key = dirs.join(',');
+  if (!blackSpecs.has(key)) {
+    blackSpecs.set(key, NFA.encodeSpec({
+      startState: { phase: 'center' },
+      transition: (state, value) => {
+        if (state.phase === 'center') {
+          if (!isTurn(value)) return undefined;
+          for (const d of DIRS) {
+            if (usesDir[d](value) && !dirs.includes(d)) return undefined;
+          }
+          return { phase: 'dir', idx: 0, shapeVal: value };
+        }
+        if (state.phase !== 'dir') return undefined;
+        const dir = dirs[state.idx];
+        if (usesDir[dir](state.shapeVal)) {
+          const required = (dir === 'up' || dir === 'down') ? VERT : HORIZ;
+          if (value !== required) return undefined;
+        }
+        const idx = state.idx + 1;
+        return idx < dirs.length ? { phase: 'dir', idx, shapeVal: state.shapeVal } : { phase: 'done' };
+      },
+      accept: state => state.phase === 'done',
+    }, shape));
+  }
+  return blackSpecs.get(key);
 }
-const whiteRules = WHITE.map(cell => {
-  const dirs = presentDirs(cell);
-  const neighbourCells = dirs.map(d => graph.step(cell, ...dirStep[d]));
-  return new NFA(whiteMachine(dirs), 'white-turn-side', cell, ...neighbourCells);
-});
 
-// --- Single loop (narrowed -- see the header comment above): every on-loop
-// cell must form one connected cell region. groupPrefix '' addresses the
-// main grid directly (there is no separate overlay).
-const connectivity = [new ConnectedValues('', ON_LOOP)];
+const blackRules = BLACK_CIRCLES.map(cell => {
+  const dirs = presentDirs(cell);
+  const neighbours = dirs.map(d => graph.step(cell, ...dirStep[d]));
+  return new NFA(blackSpecFor(dirs), 'masyu-black', cell, ...neighbours);
+});
 
 return [
-  gridShape,
-  ...shapeDomains,
-  ...circleDomains,
-  ...edgeRules,
-  ...blackRules,
+  shape,
+  loopVar,
+  ...borderDomains,
+  ...layerDomains,
+  ...subdivisionLinks,
+  new ConnectedValues('VL', NODE_ON),
   ...whiteRules,
-  ...connectivity,
+  ...blackRules,
 ];

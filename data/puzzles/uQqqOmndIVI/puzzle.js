@@ -3,142 +3,135 @@
 // Video: https://www.youtube.com/watch?v=uQqqOmndIVI
 // Source: https://sudokupad.app/6xlki7zd3x
 
-// Two separate 9x9 sudoku grids stand side by side on one 9x19 canvas, so no
-// single ISS board can hold them: the left grid is the Var group VL, the right
-// grid VR, each a 9x9 overlay carrying its own rows, columns and boxes. The
-// main Shape is an unused 1x1 placeholder, and its 0-9 range is what the Var
-// groups inherit; 0 is used only by the doubler overlays.
-//
-// Rules encoded, in the order of the rules text:
-//   - Normal sudoku applies in both grids. There are no given digits.
-//   - In each grid the nine circled cells hold a complete set of 1-9.
-//   - Circles at the same position in the two grids hold the same digit.
-//   - For each such pair, one grid's circle is a doubler -- that cell's VALUE
-//     is twice its digit -- and the other grid's circle is not. Which grid
-//     doubles is decided per pair, not once for all nine.
-//   - Every other cell's value is its digit.
-//   - Digits cannot repeat in a cage.
-//   - Cage values sum to the small printed total, where one is printed.
-//   - Cages at the same position in the two grids have equal value totals.
-//   - The rules text closes by fixing r9c1's circle as the doubler in the left
-//     grid, a tie-break the setter added for their own solution checker.
-// Nothing is omitted.
+// Two 9x9 Sudoku grids placed side by side on a 9x19 Raw canvas (left grid in
+// columns 1-9, right grid in columns 11-19, unused gap column 10 pinned to 0).
+// Rules:
+// - Normal sudoku rules apply in both 9x9 grids (digits 1-9 per row, col, box).
+// - In each grid, the 9 circles hold a complete set of digits 1-9.
+// - Each pair of circles in matching positions holds the same digit.
+// - For each circle pair, one grid's circle has value 2 * digit and the other
+//   has value digit; which grid doubles each circle is deduced by the solver,
+//   except R9C1 is fixed as the doubler in the left grid to break mirror
+//   symmetry.
+// - Digits cannot repeat in any cage.
+// - Cell values in a labelled cage sum to its printed clue; matching unlabelled
+//   cages in the two grids have equal value sums.
 
-// The 13 cages, as the cells of the closed outlines drawn inside the left
-// grid; the right grid repeats every outline at the same 9x9 position, so one
-// list serves both. `total` is the small number printed inside that outline,
-// null for an outline with no number in it.
-const CAGES = [
-  { cells: ['R1C2', 'R1C3', 'R2C2'], total: null },
-  { cells: ['R1C6', 'R1C7', 'R1C8', 'R1C9', 'R2C9'], total: 28 },
-  { cells: ['R2C7', 'R3C7'], total: 11 },
-  {
-    cells: ['R3C1', 'R3C2', 'R3C3', 'R3C4', 'R4C1', 'R4C2', 'R4C4', 'R5C4'],
-    total: null,
-  },
-  { cells: ['R4C5', 'R4C6', 'R5C5', 'R5C6'], total: 23 },
-  { cells: ['R4C7', 'R4C8'], total: null },
-  { cells: ['R5C8', 'R6C8'], total: null },
-  { cells: ['R5C9', 'R6C9', 'R7C9'], total: null },
-  { cells: ['R6C2', 'R6C3'], total: 10 },
-  { cells: ['R6C4', 'R6C5', 'R6C6', 'R7C4'], total: 16 },
-  { cells: ['R7C5', 'R8C3', 'R8C4', 'R8C5'], total: null },
-  { cells: ['R7C7', 'R7C8', 'R8C7'], total: 7 },
-  { cells: ['R8C1', 'R8C2', 'R9C1', 'R9C2'], total: 22 },
-];
+const shape = new Shape('9x19', '0-9', 'Raw');
+const leftBonus = new Var('L', 'left circle doubler bonus', 9);
+const rightBonus = new Var('R', 'right circle doubler bonus', 9);
 
-// The nine circled cells, from the drawn white circles; the same nine
-// positions carry a circle in each grid.
+const GRID_COL_OFFSETS = [0, 10];
+const DIGITS = '1_2_3_4_5_6_7_8_9';
+
+// Normal sudoku houses for both 9x9 grids; ContainExact also excludes 0 from
+// all playable cells.
+const houseConstraints = GRID_COL_OFFSETS.flatMap(colOffset => {
+  const rows = Array.from({ length: 9 }, (_, r) =>
+    Array.from({ length: 9 }, (_, c) => makeCellId(r + 1, colOffset + c + 1)));
+  const cols = Array.from({ length: 9 }, (_, c) =>
+    Array.from({ length: 9 }, (_, r) => makeCellId(r + 1, colOffset + c + 1)));
+  const boxes = Array.from({ length: 9 }, (_, b) => {
+    const br = 3 * Math.floor(b / 3);
+    const bc = 3 * (b % 3);
+    return Array.from({ length: 9 }, (_, k) =>
+      makeCellId(br + Math.floor(k / 3) + 1, colOffset + bc + (k % 3) + 1));
+  });
+  return [...rows, ...cols, ...boxes].map(
+    house => new ContainExact(DIGITS, ...house));
+});
+
+const gapConstraints = Array.from({ length: 9 }, (_, r) =>
+  new Given(makeCellId(r + 1, 10), 0));
+
+// Circle positions [row, col] in the left grid, from the 9 matching pairs of
+// white circle underlays (right grid at col + 10).
 const CIRCLES = [
-  'R1C6', 'R2C9', 'R3C2', 'R4C8', 'R5C5', 'R6C3', 'R7C4', 'R8C7', 'R9C1',
+  [1, 6], [2, 9], [3, 2], [4, 8], [5, 5], [6, 3], [7, 4], [8, 7], [9, 1],
+];
+const circleIndex = new Map(CIRCLES.map(([r, c], i) => [`${r},${c}`, i + 1]));
+
+// Exactly one bonus in each (left, right) pair is 0. Combined with
+// leftBonus + rightBonus = circleDigit (where digit >= 1), this restricts
+// (leftBonus, rightBonus) to {(digit, 0), (0, digit)}.
+const oneZeroKey = Pair.fnToKey((a, b) => (a === 0) !== (b === 0), shape);
+
+const circleConstraints = [
+  new ContainExact(DIGITS, ...CIRCLES.map(([r, c]) => makeCellId(r, c))),
+  ...CIRCLES.flatMap(([r, c], i) => {
+    const leftCell = makeCellId(r, c);
+    const rightCell = makeCellId(r, c + 10);
+    const vl = leftBonus.cell(i + 1);
+    const vr = rightBonus.cell(i + 1);
+    return [
+      new SameValues(2, leftCell, rightCell),
+      new EqualSum([vl, vr], [leftCell]),
+      new Pair(oneZeroKey, 'one circle doubled', vl, vr),
+    ];
+  }),
+  // Rules: R9C1's circle (index 9) is the doubler in the left grid, so its
+  // right-grid counterpart R9C11 gets zero bonus.
+  new Given(rightBonus.cell(9), 0),
 ];
 
-// The circle whose doubler the rules text pins to the left grid.
-const PINNED_CIRCLE = 'R9C1';
+// Cage definitions [totalOrNull, [[row, col], ...]] in the left grid, from the
+// 13 matching pairs of dashed cage outlines and 7 pairs of sum text overlays
+// (right grid at col + 10).
+const CAGES = [
+  [null, [[1, 2], [1, 3], [2, 2]]],
+  [28, [[1, 6], [1, 7], [1, 8], [1, 9], [2, 9]]],
+  [11, [[2, 7], [3, 7]]],
+  [null, [[3, 1], [3, 2], [3, 3], [3, 4], [4, 1], [4, 2], [4, 4], [5, 4]]],
+  [23, [[4, 5], [4, 6], [5, 5], [5, 6]]],
+  [null, [[4, 7], [4, 8]]],
+  [null, [[5, 8], [6, 8]]],
+  [null, [[5, 9], [6, 9], [7, 9]]],
+  [10, [[6, 2], [6, 3]]],
+  [16, [[6, 4], [6, 5], [6, 6], [7, 4]]],
+  [null, [[7, 5], [8, 3], [8, 4], [8, 5]]],
+  [7, [[7, 7], [7, 8], [8, 7]]],
+  [22, [[8, 1], [8, 2], [9, 1], [9, 2]]],
+];
 
-const graph = cellGraph('9x9');
-const grids = {
-  left: graph.makeOverlay('VL'),
-  right: graph.makeOverlay('VR'),
-};
+const cageConstraints = CAGES.flatMap(([total, coords]) => {
+  const leftCells = coords.map(([r, c]) => makeCellId(r, c));
+  const rightCells = coords.map(([r, c]) => makeCellId(r, c + 10));
+  const bonusIndices = coords
+    .map(([r, c]) => circleIndex.get(`${r},${c}`))
+    .filter(idx => idx !== undefined);
+  const leftBonuses = bonusIndices.map(idx => leftBonus.cell(idx));
+  const rightBonuses = bonusIndices.map(idx => rightBonus.cell(idx));
 
-// The extra a doubler adds to its cell's value: that cell's own digit where
-// the circle is a doubler, 0 where it is not. One cell per circle, indexed by
-// the circle's position in CIRCLES, per grid.
-const extras = {
-  left: new Var('X', 'left grid doubler extras', CIRCLES.length),
-  right: new Var('Y', 'right grid doubler extras', CIRCLES.length),
-};
-const extraCell = (side, circle) =>
-  extras[side].cell(CIRCLES.indexOf(circle) + 1);
+  if (total !== null && bonusIndices.length === 0) {
+    return [
+      new Cage(total, ...leftCells),
+      new Cage(total, ...rightCells),
+    ];
+  }
 
-const sides = Object.keys(grids);
-
-// Normal sudoku in each grid. A Var group carries no house rules of its own,
-// so all 27 houses per grid are stated here. The rows are ContainExact rather
-// than AllDifferent because a Var group has no digit range of its own either:
-// naming 1-9 is what keeps the two grids off the 0 that only the doubler
-// extras use.
-const sudoku = sides.flatMap(side => [
-  ...grids[side].rows().map(
-    cells => new ContainExact('1_2_3_4_5_6_7_8_9', ...cells)),
-  ...grids[side].columns().map(cells => new AllDifferent(...cells)),
-  ...grids[side].boxes().map(cells => new AllDifferent(...cells)),
-]);
-
-// "In each grid, the circles contain a complete set of the digits 1-9": nine
-// circles, nine distinct digits, drawn from the 1-9 the rows above pin.
-const circleSets = sides.map(
-  side => new AllDifferent(...grids[side].at(CIRCLES)));
-
-const doublers = CIRCLES.flatMap(circle => {
-  const digit = grids.left.at(circle);
-  const [x, y] = [extraCell('left', circle), extraCell('right', circle)];
+  const distinct = [
+    new AllDifferent(...leftCells),
+    new AllDifferent(...rightCells),
+  ];
+  if (total !== null) {
+    return [
+      ...distinct,
+      new Sum(total, ...leftCells, ...leftBonuses),
+      new Sum(total, ...rightCells, ...rightBonuses),
+    ];
+  }
   return [
-    new SameValues(2, digit, grids.right.at(circle)),
-    // Exactly one of the pair is the doubler: the doubling grid's extra is
-    // the shared digit, so that cell's value is twice the digit, and the
-    // other grid's extra is 0, leaving its value unchanged.
-    new Or([
-      new And([new Given(x, 0), new SameValues(2, y, digit)]),
-      new And([new Given(y, 0), new SameValues(2, x, digit)]),
-    ]),
+    ...distinct,
+    new EqualSum([...leftCells, ...leftBonuses], [...rightCells, ...rightBonuses]),
   ];
 });
 
-// A cage's value cells: its digits, plus the doubler extra of each circle it
-// contains, which adds that circle's digit a second time when it is doubled.
-const cageValues = (side, cells) => [
-  ...grids[side].at(cells),
-  ...cells.filter(cell => CIRCLES.includes(cell))
-    .map(cell => extraCell(side, cell)),
-];
-
-const cages = CAGES.flatMap(({ cells, total }) => [
-  // "Digits cannot repeat in a cage" -- the digits, not the values.
-  ...sides.map(side => new AllDifferent(...grids[side].at(cells))),
-  // A printed total applies to both grids' copy of the cage, which is also
-  // what makes the two copies' totals equal; an unclued pair states only the
-  // equality.
-  ...(total === null
-    ? [new EqualSum(cageValues('left', cells), cageValues('right', cells))]
-    : sides.map(side => new Sum(total, ...cageValues(side, cells)))),
-]);
-
 return [
-  // The answer lives in VL and VR; the main grid is a pinned placeholder, and
-  // '0-9' is the range the Var groups need for the doubler extras.
-  new Shape('1x1', '0-9'),
-  new Given('R1C1', 0),
-  grids.left.toVar('left grid'),
-  grids.right.toVar('right grid'),
-  extras.left,
-  extras.right,
-  ...sudoku,
-  ...circleSets,
-  ...doublers,
-  ...cages,
-  // The rules text's closing tie-break: r9c1's circle is the doubler in the
-  // left grid, so the right grid's extra there is 0.
-  new Given(extraCell('right', PINNED_CIRCLE), 0),
+  shape,
+  leftBonus,
+  rightBonus,
+  ...houseConstraints,
+  ...gapConstraints,
+  ...circleConstraints,
+  ...cageConstraints,
 ];

@@ -3,60 +3,45 @@
 // Video: https://www.youtube.com/watch?v=hWMCls8DDwM
 // Source: https://sudokupad.app/lhid2td2zu
 
-// Standard 9x9 sudoku. Draw a single closed loop through cell centres: a
-// car's path, driving clockwise, strictly orthogonally. The loop may touch
-// itself orthogonally but never crosses or branches. Cages are obstacles the
-// loop can never enter. The digit in each on-loop cell drives the car: odd
-// digits go straight (continue the current heading); even digits turn onto
-// an absolute heading (2 = Up/North, 4 = Left/West, 6 = Right/East,
-// 8 = Down/South). Box Balance: in each box, the sum of odd digits on the
-// loop equals the sum of the digits in that box's cage cell(s) (0 when a box
-// has no cage). The loop visits every box at least once.
-//
-// Encoding: a directed "next" overlay Var per cell (VN) holds the compass
-// heading the car exits toward (N/E/S/W) or OFF. Off-grid headings are
-// excluded per cell via a domain Given, and cage cells are pinned OFF
-// (obstacle). One NFA per cell reads its own (next, digit) then every
-// neighbour's next value; the neighbour whose next points back at this cell
-// (its next equals the opposite heading) is the unique predecessor, so its
-// next value doubles as this cell's entry heading. The same NFA enforces
-// in-degree (0 when off, exactly 1 when on) and the driving rule (straight:
-// next == entry heading; turn: next == the digit's fixed heading). Out-degree
-// is automatic: `next` is a single value. Crossing is excluded because a
-// loop cell can have at most one in- and one out-edge (never four); the
-// self-touch allowance falls out because two on-loop cells may be orthogonal
-// neighbours without either pointing at the other.
-//
-// This models the loop as a directed successor function, so in/out degree
-// 1 assembles it into a disjoint union of directed cycles; a single-loop
-// (rather than several disjoint or touching-but-separate cycles) is not
-// proven -- see the ConnectedValues comment below for the residual gap,
-// documented the same way as $ISS_REPO/data/scripts/wendezaune.js.
-//
-// The "turn" rule is encoded as "next == the digit's fixed heading" without
-// also requiring that heading to differ from the entry heading. A real
-// U-turn (next == opposite(entry)) cannot occur in a directed simple cycle,
-// but "turn to the same heading you already had" (a straight cell mislabelled
-// even) is not explicitly forbidden by the rules text, so it is left
-// permitted rather than added as an extra (tightening) requirement.
+// Rules encoded:
+// - Standard 9x9 Sudoku (digits 1-9 in every row, column, and 3x3 box).
+// - Single closed orthogonal loop through cell centers, driving clockwise.
+//   The loop may touch itself orthogonally but may not cross or branch.
+// - Cages are obstacles the loop cannot enter.
+// - Driving inputs on loop cells: odd digits (1,3,5,7,9) go straight;
+//   even digits turn into absolute directions (2=Up, 4=Left, 6=Right, 8=Down).
+// - Box balance: in each 3x3 box, the sum of odd digits on the loop equals
+//   the sum of digits in the cage(s) of that box (0 if no cage).
+// - The loop visits every 3x3 box at least once.
 
-const N = 1, E = 2, S = 3, W = 4, OFF = 5;
-const OPPOSITE = { [N]: S, [E]: W, [S]: N, [W]: E };
-// Fixed absolute heading for each even (turning) digit.
-const FIXED_HEADING = { 2: N, 4: W, 6: E, 8: S };
-const DIRS = [
-  { dR: -1, dC: 0, code: N },
-  { dR: 0, dC: 1, code: E },
-  { dR: 1, dC: 0, code: S },
-  { dR: 0, dC: -1, code: W },
-];
+// Value range 0-9 gives 0 as the off-loop / zero-contribution sentinel;
+// playable grid cells are restricted back to 1-9.
+const shape = new Shape('9x9', '0-9');
+const graph = cellGraph(shape);
 
-const graph = cellGraph('9x9');
-const geometry = graph.gridGeometry();
-const next = graph.makeOverlay('VN');
-const nextCell = cell => next.at(cell);
-const gridCells = graph.cells();
+// Expanded 17x17 loop layer VL so self-touching strands stay disconnected:
+// - (2r-1, 2c-1): cell node (0=off loop, 1=on loop)
+// - (2r-1, 2c): horizontal edge (0=unused, 1=Right, 2=Left)
+// - (2r, 2c-1): vertical edge (0=unused, 1=Down, 2=Up)
+// - (2r, 2c): corner node (always 0)
+const loopLayer = cellGraph(17, 17).makeOverlay('VL');
+const loop = loopLayer.toVar('loop');
+const node = (r, c) => loop.cell(r, c);
+const cellNode = (cell) => {
+  const { row, col } = parseCellId(cell);
+  return node(2 * row - 1, 2 * col - 1);
+};
 
+// Odd-on-loop digit overlay VO: copies grid digit if cell is on the loop and
+// odd, else 0. Used directly in each box's linear Sum balance equation.
+const oddLayer = graph.makeOverlay('VO');
+const oddVar = oddLayer.toVar('odd');
+const oddCell = (cell) => {
+  const { row, col } = parseCellId(cell);
+  return oddVar.cell(row, col);
+};
+
+// Obstacle cages from the drawn puzzle (10 unlabelled cages, each within one 3x3 box).
 const cages = [
   ['R7C2', 'R7C3', 'R8C3'],
   ['R5C1', 'R5C2', 'R5C3'],
@@ -69,139 +54,176 @@ const cages = [
   ['R8C6', 'R9C6'],
   ['R7C4'],
 ];
-const cageCells = new Set(cages.flat());
+const cageSet = new Set(cages.flat());
 
-// --- Domain: every cell may point OFF, or toward any in-grid neighbour;
-// cage cells are pinned OFF (obstacles the loop never enters).
-const domains = gridCells.map(cell => {
-  if (cageCells.has(cell)) return new Given(nextCell(cell), OFF);
+// Role of each VL edge value (0, 1, 2) relative to an incident cell in direction U/R/D/L.
+const EDGE_ROLE = {
+  U: ['NONE', 'IN', 'OUT'],
+  R: ['NONE', 'OUT', 'IN'],
+  D: ['NONE', 'OUT', 'IN'],
+  L: ['NONE', 'IN', 'OUT'],
+};
+const OPPOSITE = { U: 'D', D: 'U', L: 'R', R: 'L' };
+const TURN_OUT = { 2: 'U', 4: 'L', 6: 'R', 8: 'D' };
+const isPerpendicular = (a, b) => (a === 'U' || a === 'D') !== (b === 'U' || b === 'D');
+
+// Per-cell driving-input NFA over [cellNode, digit, ...incidentEdges].
+// States track { phase: 'node'|'digit'|'edges', mode: ''|'OFF'|'ON'|'S'|'U'|'R'|'D'|'L',
+// idx, inDir, outDir }. OFF requires all incident edges 0; ON requires in-degree 1,
+// out-degree 1, straight (opposite dirs) on odd digits, and 90-degree turn into
+// TURN_OUT[digit] on even digits.
+const driveSpecCache = new Map();
+const getDriveSpec = (dirs) => {
+  const key = dirs.join('');
+  if (driveSpecCache.has(key)) return driveSpecCache.get(key);
+  const spec = NFA.encodeSpec({
+    startState: { phase: 'node', mode: '', idx: 0, inDir: '', outDir: '' },
+    transition: (s, value) => {
+      if (s.phase === 'node') {
+        if (value === 0) return { phase: 'digit', mode: 'OFF', idx: 0, inDir: '', outDir: '' };
+        if (value === 1) return { phase: 'digit', mode: 'ON', idx: 0, inDir: '', outDir: '' };
+        return undefined;
+      }
+      if (s.phase === 'digit') {
+        if (value < 1 || value > 9) return undefined;
+        if (s.mode === 'OFF') return { phase: 'edges', mode: 'OFF', idx: 0, inDir: '', outDir: '' };
+        if (value % 2 === 1) return { phase: 'edges', mode: 'S', idx: 0, inDir: '', outDir: '' };
+        const targetOut = TURN_OUT[value];
+        if (!dirs.includes(targetOut)) return undefined;
+        return { phase: 'edges', mode: targetOut, idx: 0, inDir: '', outDir: '' };
+      }
+      if (s.phase === 'edges') {
+        if (s.idx >= dirs.length || value < 0 || value > 2) return undefined;
+        const dir = dirs[s.idx];
+        const role = EDGE_ROLE[dir][value];
+        if (s.mode === 'OFF') {
+          return role === 'NONE'
+            ? { phase: 'edges', mode: 'OFF', idx: s.idx + 1, inDir: '', outDir: '' }
+            : undefined;
+        }
+        let { inDir, outDir } = s;
+        if (role === 'IN') {
+          if (inDir !== '') return undefined;
+          if (s.mode !== 'S' && !isPerpendicular(dir, s.mode)) return undefined;
+          inDir = dir;
+        } else if (role === 'OUT') {
+          if (outDir !== '') return undefined;
+          if (s.mode !== 'S' && dir !== s.mode) return undefined;
+          outDir = dir;
+        }
+        if (s.mode === 'S' && inDir !== '' && outDir !== '' && OPPOSITE[inDir] !== outDir) {
+          return undefined;
+        }
+        return { phase: 'edges', mode: s.mode, idx: s.idx + 1, inDir, outDir };
+      }
+      return undefined;
+    },
+    accept: (s) => {
+      if (s.phase !== 'edges' || s.idx !== dirs.length) return false;
+      if (s.mode === 'OFF') return true;
+      if (s.inDir === '' || s.outDir === '') return false;
+      if (s.mode === 'S') return OPPOSITE[s.inDir] === s.outDir;
+      return s.outDir === s.mode && isPerpendicular(s.inDir, s.mode);
+    },
+  }, shape);
+  driveSpecCache.set(key, spec);
+  return spec;
+};
+
+const driveConstraints = graph.cells().map((cell) => {
   const { row, col } = parseCellId(cell);
-  const allowed = DIRS
-    .filter(({ dR, dC }) => graph.step(cell, dR, dC))
-    .map(({ code }) => code);
-  return new Given(nextCell(cell), OFF, ...allowed);
+  const dirs = [];
+  const edges = [];
+  if (row > 1) { dirs.push('U'); edges.push(node(2 * row - 2, 2 * col - 1)); }
+  if (col < 9) { dirs.push('R'); edges.push(node(2 * row - 1, 2 * col)); }
+  if (row < 9) { dirs.push('D'); edges.push(node(2 * row, 2 * col - 1)); }
+  if (col > 1) { dirs.push('L'); edges.push(node(2 * row - 1, 2 * col - 2)); }
+  return new NFA(getDriveSpec(dirs), `drive-${dirs.join('')}`, cellNode(cell), cell, ...edges);
 });
 
-// --- Per-cell driving + degree NFA. Reads this cell's own `next`, then each
-// existing neighbour's next value in N,E,S,W order, then this cell's digit
-// last. `matchCodes[i]` is the value that neighbour i must carry to be
-// "pointing at" this cell (its own next equals the heading from itself into
-// this cell, i.e. the opposite of the direction from this cell to that
-// neighbour). Digit is read last, and matchCount saturates at 2, purely to
-// keep the reachable state count under the NFA compiler's 4096 cap -- an
-// earlier version that carried `digit` through the whole neighbour scan
-// compiled ~4500 states for a 4-neighbour interior cell.
-const cellMachine = (matchCodes) => NFA.encodeSpec({
-  startState: { phase: 'start' },
-  transition: (state, value) => {
-    if (state.phase === 'start') return { phase: 'nbr', next: value, i: 0, matchCount: 0, entryHeading: null };
-    if (state.phase === 'nbr') {
-      const isMatch = value === matchCodes[state.i];
-      const matchCount = Math.min(state.matchCount + (isMatch ? 1 : 0), 2);
-      const entryHeading = isMatch && state.matchCount === 0 ? value : state.entryHeading;
-      const i = state.i + 1;
-      return i === matchCodes.length
-        ? { phase: 'digit', next: state.next, matchCount, entryHeading }
-        : { phase: 'nbr', next: state.next, i, matchCount, entryHeading };
+// Odd-on-loop projection over [cellNode, digit, oddCell].
+// States track { phase: 'node'|'digit'|'odd'|'done', expected } where expected=-1
+// defers to the odd digit read in phase 'digit'.
+const oddOnLoopSpec = NFA.encodeSpec({
+  startState: { phase: 'node', expected: 0 },
+  transition: (s, value) => {
+    if (s.phase === 'node') {
+      if (value === 0) return { phase: 'digit', expected: 0 };
+      if (value === 1) return { phase: 'digit', expected: -1 };
+      return undefined;
     }
-    if (state.phase === 'digit') {
-      // The final read is this cell's own grid digit.
-      return { phase: 'done', next: state.next, matchCount: state.matchCount, entryHeading: state.entryHeading, digit: value };
+    if (s.phase === 'digit') {
+      if (value < 1 || value > 9) return undefined;
+      if (s.expected === 0) return { phase: 'odd', expected: 0 };
+      return { phase: 'odd', expected: value % 2 === 1 ? value : 0 };
     }
-    return undefined;   // phase 'done': no further reads are ever supplied
+    if (s.phase === 'odd') {
+      return value === s.expected ? { phase: 'done', expected: 0 } : undefined;
+    }
+    return undefined;
   },
-  accept: ({ phase, next: n, digit, matchCount, entryHeading }) => {
-    if (phase !== 'done') return false;
-    if (n === OFF) return matchCount === 0;
-    if (matchCount !== 1) return false;
-    if (digit % 2 === 1) return n === entryHeading;           // straight
-    return n === FIXED_HEADING[digit];                        // turn
+  accept: (s) => s.phase === 'done',
+}, shape);
+
+const openCells = graph.cells().filter(cell => !cageSet.has(cell));
+const oddConstraints = openCells.map(
+  cell => new NFA(oddOnLoopSpec, 'odd-on-loop', cellNode(cell), cell, oddCell(cell)));
+
+// Clockwise orientation NFA over [cellNode, digit] in reading order.
+// States: 'before_node' -> 'before_digit' while off loop; at the first on-loop
+// cell (topmost row, leftmost col), only Down and Right edges can be used, so a
+// clockwise loop must enter from Down and turn Right (digit 6) -> 'after'.
+const clockwiseSpec = NFA.encodeSpec({
+  startState: 'before_node',
+  transition: (s, value) => {
+    if (s === 'before_node') {
+      if (value === 0) return 'before_digit';
+      if (value === 1) return 'first_digit';
+      return undefined;
+    }
+    if (s === 'before_digit') return value >= 1 && value <= 9 ? 'before_node' : undefined;
+    if (s === 'first_digit') return value === 6 ? 'after' : undefined;
+    return 'after';
   },
-}, geometry.numValues);
-const cellMachineCache = new Map();
-const cachedCellMachine = (matchCodes) => {
-  const key = matchCodes.join(',');
-  if (!cellMachineCache.has(key)) cellMachineCache.set(key, cellMachine(matchCodes));
-  return cellMachineCache.get(key);
-};
+  accept: (s) => s === 'after',
+}, shape);
 
-const drivingAndDegree = gridCells.map(cell => {
-  // Each neighbour's *compass identity* (not just its cell id) is required
-  // here, so this walks DIRS via step() rather than graph.neighbours(cell).
-  const directionalInputs = DIRS
-    .map(({ dR, dC, code }) => ({ cell: graph.step(cell, dR, dC), matchCode: OPPOSITE[code] }))
-    .filter(info => info.cell);
-  const machine = cachedCellMachine(directionalInputs.map(info => info.matchCode));
-  return new NFA(machine, 'drive', nextCell(cell), ...directionalInputs.map(info => nextCell(info.cell)), cell);
-});
+const clockwise = new NFA(
+  clockwiseSpec, 'clockwise',
+  ...graph.cells().flatMap(cell => [cellNode(cell), cell]));
 
-// --- Region (box) helpers.
-const boxes = graph.boxes();
-const cagesByBox = boxes.map(() => []);
-for (const cage of cages) {
-  cagesByBox[boxes.findIndex(box => box.includes(cage[0]))].push(...cage);
-}
+// Corner nodes (even, even) on the 17x17 layer are never part of the loop.
+const cornerNodes = Array.from({ length: 8 }, (_, r) =>
+  Array.from({ length: 8 }, (_, c) => node(2 * r + 2, 2 * c + 2))).flat();
+const cageCells = [...cageSet];
 
-// --- Each box is visited at least once: not every cell in the box is OFF.
-const visitMachine = NFA.encodeSpec({
-  startState: { anyOn: false },
-  transition: ({ anyOn }, value) => ({ anyOn: anyOn || value !== OFF }),
-  accept: ({ anyOn }) => anyOn,
-}, geometry.numValues);
-const visits = boxes.map(cells => new NFA(visitMachine, 'visit', ...next.at(cells)));
-
-// --- Box Balance: sum of odd digits on the loop within the box equals the
-// sum of the box's cage digits. Reads (next, digit) for each of the box's 9
-// cells, then the digit of each of the box's cage cells (0-4 of them).
-// `onLoop` collapses the raw next-value (up to 9 raw alphabet symbols) to a
-// boolean before it is carried into the next state -- carrying the raw value
-// instead multiplies every downstream state by 9 and blew the compiler's
-// 4096-state cap.
-const boxBalanceMachine = (cageCount) => NFA.encodeSpec({
-  startState: { phase: 'cellNext', i: 0, sum: 0 },
-  transition: (state, value) => {
-    if (state.phase === 'cellNext') {
-      return { phase: 'cellDigit', i: state.i, sum: state.sum, onLoop: value !== OFF };
-    }
-    if (state.phase === 'cellDigit') {
-      const contributes = state.onLoop && value % 2 === 1;
-      const sum = state.sum + (contributes ? value : 0);
-      const i = state.i + 1;
-      if (i === 9) return cageCount === 0 ? { phase: 'done', sum } : { phase: 'cage', i: 0, sum };
-      return { phase: 'cellNext', i, sum };
-    }
-    if (state.phase === 'cage') {
-      const sum = state.sum - value;
-      const i = state.i + 1;
-      return i === cageCount ? { phase: 'done', sum } : { phase: 'cage', i, sum };
-    }
-    return undefined;   // phase 'done': no further reads are ever supplied
-  },
-  accept: ({ phase, sum }) => phase === 'done' && sum === 0,
-}, geometry.numValues);
-const boxBalanceMachineCache = new Map();
-const cachedBoxBalanceMachine = (cageCount) => {
-  if (!boxBalanceMachineCache.has(cageCount)) boxBalanceMachineCache.set(cageCount, boxBalanceMachine(cageCount));
-  return boxBalanceMachineCache.get(cageCount);
-};
-const boxBalances = boxes.map((cells, i) => {
-  const cage = cagesByBox[i];
-  const machine = cachedBoxBalanceMachine(cage.length);
-  const args = cells.flatMap(cell => [nextCell(cell), cell]);
-  return new NFA(machine, 'box-balance', ...args, ...cage);
+// Box balance and region-visit constraints over all 9 standard 3x3 boxes.
+const boxConstraints = graph.boxes().flatMap((box) => {
+  const boxCages = box.filter(cell => cageSet.has(cell));
+  const boxOpen = box.filter(cell => !cageSet.has(cell));
+  const balance = boxCages.length > 0
+    ? new EqualSum(boxOpen.map(oddCell), boxCages)
+    : new Sum(0, ...boxOpen.map(oddCell));
+  return [
+    balance,
+    new ContainAtLeast(1, ...boxOpen.map(cellNode)),
+  ];
 });
 
 return [
-  new Shape('9x9'),
-  next.toVar('next'),
-  ...domains,
-  ...drivingAndDegree,
-  ...visits,
-  ...boxBalances,
-  // Single connected blob of on-loop cells. Sound (a genuine loop is one
-  // orthogonally-connected region) but does not by itself prove the on-loop
-  // cells form one directed cycle rather than several touching-but-separate
-  // ones, since this tests cell adjacency, not used-edge adjacency -- same
-  // residual gap as wendezaune.js.
-  new ConnectedValues('VN', [N, E, S, W]),
+  shape,
+  loop,
+  oddVar,
+  // Restrict main grid back to 1-9, loop layer to 0-2, odd overlay to {0,1,3,5,7,9}.
+  graph.makeReplicate(new Given('R1C1', 1, 2, 3, 4, 5, 6, 7, 8, 9)),
+  loopLayer.makeReplicate(new Given(node(1, 1), 0, 1, 2)),
+  oddLayer.makeReplicate(new Given(oddVar.cell(1, 1), 0, 1, 3, 5, 7, 9)),
+  // Pin corner nodes and obstacle cage cells to 0 (off loop / zero odd contribution).
+  loopLayer.makeReplicate(new Given(node(1, 1), 0), [...cornerNodes, ...cageCells.map(cellNode)]),
+  oddLayer.makeReplicate(new Given(oddVar.cell(1, 1), 0), cageCells.map(oddCell)),
+  ...driveConstraints,
+  ...oddConstraints,
+  clockwise,
+  new ConnectedValues('VL', [1, 2]),
+  ...boxConstraints,
 ];

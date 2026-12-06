@@ -3,168 +3,209 @@
 // Video: https://www.youtube.com/watch?v=cpnhbUQaY1s
 // Source: https://sudokupad.app/cbbvbid2vt
 
-// Sudoku (baseline row/col/box). Difference Pairs: white dot -> consecutive,
-// on 3 given edges. Loop: a single closed loop, orthogonal, no repeated
-// cell, forbidden on the 8 big circles. Entropic Line: every 3 consecutive
-// loop cells cover one digit from each of {1,2,3}/{4,5,6}/{7,8,9}. Detour:
-// turn counts differ across all 9 boxes; each big circle's own digit is the
-// turn count of its own box (self-referential clue).
-//
-// Loop membership is a per-cell "shape" Var (off / straight / one of four
-// turns): a shape bakes in exactly which 2 of the cell's edges the loop
-// uses (or none), so degree and "no revisit" are automatic, and
-// edge-agreement between neighbours joins shapes into loops. The rules
-// never say the loop can't run alongside itself, so ConnectedValues cannot
-// by itself prove a single loop (two disjoint loops can be cell-adjacent
-// without sharing a used edge); it is still added as a sound (never rejects
-// a real solution) partial check.
+// Normal 9x9 Sudoku. Digits separated by a small white dot are consecutive
+// (no negative constraint). Draw a single closed orthogonal loop visiting each
+// cell at most once and avoiding all eight big circles (orthogonal self-touch
+// without reusing a cell or edge is allowed). Every three consecutive digits
+// along the loop contain one low (1-3), one mid (4-6), and one high (7-9)
+// digit. Each 3x3 box has a different number of loop turns, and the digit in
+// each big circle equals the number of loop turns in its box.
 
-const OFF = 1, HORIZ = 2, VERT = 3, UL = 4, UR = 5, DL = 6, DR = 7;
-const usesUp = s => s === VERT || s === UL || s === UR;
-const usesDown = s => s === VERT || s === DL || s === DR;
-const usesLeft = s => s === HORIZ || s === UL || s === DL;
-const usesRight = s => s === HORIZ || s === UR || s === DR;
-const isTurn = s => s >= UL;   // the four corners
+const OFF = 1;
+const ON = 2;
+const NO_TURN = 1;
+const TURN = 2;
 
 const graph = cellGraph('9x9');
 const geometry = graph.gridGeometry();
-const shape = graph.makeOverlay('VS');
-const shapeCell = cell => shape.at(cell);
-const gridCells = graph.cells();
 
-const memo = fn => { const m = new Map(); return k => (m.has(k) ? m : m.set(k, fn(k))).get(k); };
-
-// --- Shape domains: a cell may use an edge only if the neighbour exists, so
-// border cells can't take shapes that point off the grid.
-const ALL_SHAPES = [OFF, HORIZ, VERT, UL, UR, DL, DR];
-const shapeDomains = gridCells.map(cell => {
+// Expanded 17x17 loop layer: odd-odd nodes are grid cells, odd-even and
+// even-odd nodes are edges between adjacent cells, and even-even nodes are
+// fixed OFF corners. ConnectedValues on ON then proves a single loop even
+// when strands run side by side.
+const loopLayer = cellGraph('17x17~2~Raw').makeOverlay('VL');
+const loopVar = loopLayer.toVar('loop');
+const loopNode = (row, col) => loopVar.cell(row, col);
+const cellNode = (cell) => {
   const { row, col } = parseCellId(cell);
-  const allowed = ALL_SHAPES.filter(s =>
-    !(row === 1 && usesUp(s)) && !(row === geometry.numRows && usesDown(s)) &&
-    !(col === 1 && usesLeft(s)) && !(col === geometry.numCols && usesRight(s)));
-  return new Given(shapeCell(cell), ...allowed);
-});
-
-// --- The loop must not visit any big circle.
-const BIG_CIRCLES = ['R1C1', 'R2C6', 'R1C8', 'R8C8', 'R5C3', 'R6C7', 'R7C5', 'R9C1'];
-const circlesOffLoop = BIG_CIRCLES.map(cell => new Given(shapeCell(cell), OFF));
-
-// --- Edge agreement: neighbours must agree on the shared edge. Reads the two
-// cells' shapes; the first uses the edge towards the second iff the second uses
-// the edge back.
-const edgeAgreeKey = (toB, toA) => Pair.fnToKey(
-  (a, b) => toB(a) === toA(b), geometry.numValues);
-const replicateEdgeAgreement = (name, key, dRow, dCol) => {
-  const origins = gridCells.filter(cell => graph.step(cell, dRow, dCol));
-  const origin = origins[0];
-  return shape.makeReplicate(
-    new Pair(key, name, shapeCell(origin), shapeCell(graph.step(origin, dRow, dCol))),
-    shape.at(origins));
+  return loopNode(2 * row - 1, 2 * col - 1);
 };
-const edgeRules = [
-  replicateEdgeAgreement('edge-h', edgeAgreeKey(usesRight, usesLeft), 0, 1),
-  replicateEdgeAgreement('edge-v', edgeAgreeKey(usesDown, usesUp), 1, 0),
-];
+const edgeBetween = (a, b) => {
+  const pa = parseCellId(a);
+  const pb = parseCellId(b);
+  return loopNode(pa.row + pb.row - 1, pa.col + pb.col - 1);
+};
 
-// --- Difference Pairs: white dots on the 3 drawn edges.
-const whiteDots = [
+// Per-cell turn indicator overlay: NO_TURN (1) or TURN (2).
+const turnLayer = graph.makeOverlay('VT');
+const turnVar = turnLayer.toVar('turn');
+
+// Drawn small white dots on cell borders.
+const whiteDotPairs = [
   ['R3C4', 'R3C5'],
   ['R8C1', 'R8C2'],
   ['R9C6', 'R9C7'],
-].map(([a, b]) => new WhiteDot(a, b));
-
-// --- Entropic line: each on-loop cell, together with the (up to two)
-// neighbours its own shape connects to, must show one digit from each band.
-// Reads the cell's shape, then its digit, then the digit of each neighbour
-// that exists on the grid (in fixed U,D,L,R order); a neighbour's digit only
-// counts towards the band set when the cell's shape uses that direction. Off
-// cells are unconstrained.
-const bandOf = digit => (digit - 1) / 3 | 0;   // {1,2,3}->0, {4,5,6}->1, {7,8,9}->2
-const ALL_BANDS = 0b111;
-const DIRS = [
-  ['U', -1, 0, usesUp],
-  ['D', 1, 0, usesDown],
-  ['L', 0, -1, usesLeft],
-  ['R', 0, 1, usesRight],
 ];
-const entropicMachineFor = memo(key => {
-  const preds = key.split(',').map(id => DIRS.find(([d]) => d === id)[3]);
-  return NFA.encodeSpec({
-    startState: { phase: 'shape' },
-    transition: (state, value) => {
-      if (state.phase === 'shape') return { phase: 'digit', shape: value };
-      if (state.phase === 'digit') {
-        return { phase: 'neighbour', shape: state.shape, bands: 1 << bandOf(value), idx: 0 };
-      }
-      // 'done' is a sink: this machine is always fed exactly 2 + preds.length
-      // symbols, so no further symbol should arrive, but the compiler probes
-      // every value from every reachable state.
-      if (state.phase === 'done') return undefined;
-      const { shape: s, bands, idx } = state;
-      const nextBands = preds[idx](s) ? (bands | (1 << bandOf(value))) : bands;
-      const nextIdx = idx + 1;
-      return nextIdx === preds.length
-        ? { phase: 'done', shape: s, bands: nextBands }
-        : { phase: 'neighbour', shape: s, bands: nextBands, idx: nextIdx };
-    },
-    accept: ({ phase, shape: s, bands }) =>
-      phase === 'done' && (s === OFF || bands === ALL_BANDS),
-  }, geometry.numValues);
-});
-const entropics = gridCells.map(cell => {
-  const { row, col } = parseCellId(cell);
-  const dirs = DIRS.filter(([, dR, dC]) =>
-    !(dR === -1 && row === 1) && !(dR === 1 && row === geometry.numRows) &&
-    !(dC === -1 && col === 1) && !(dC === 1 && col === geometry.numCols));
-  const key = dirs.map(([id]) => id).join(',');
-  const neighbourCells = dirs.map(([, dR, dC]) => graph.step(cell, dR, dC));
-  return new NFA(entropicMachineFor(key), 'entropic', shapeCell(cell), cell, ...neighbourCells);
-});
 
-// --- Detour: reads a box's 9 shape cells, then a trailing target value;
-// accepts when the box's turn count equals ('eq') or differs from ('ne') the
-// target.
-const turnCountMachine = memo(relation => NFA.encodeSpec({
-  startState: { seen: 0, count: 0 },
-  transition: ({ seen, count }, value) => {
-    if (seen < 9) return { seen: seen + 1, count: count + (isTurn(value) ? 1 : 0) };
-    return (relation === 'eq' ? count === value : count !== value) ? { done: true } : undefined;
+// Drawn big white-filled circles (one in every 3x3 box except Box 5).
+const bigCircles = [
+  'R1C1', 'R2C6', 'R1C8', 'R5C3',
+  'R6C7', 'R9C1', 'R7C5', 'R8C8',
+];
+
+const whiteDots = whiteDotPairs.map(([a, b]) => new WhiteDot(a, b));
+
+// Corner nodes between four cells and all big circle cells are never on the loop.
+const cornerIndices = [2, 4, 6, 8, 10, 12, 14, 16];
+const offLoopNodes = [
+  ...cornerIndices.flatMap(row =>
+    cornerIndices.map(col => loopNode(row, col))
+  ),
+  ...bigCircles.map(cellNode),
+];
+const offLoop = loopLayer.makeReplicate(
+  new Given(loopNode(1, 1), OFF),
+  offLoopNodes,
+);
+
+// Multi-segment NFA over [[cellNode, turnFlag], vertEdges, horizEdges]:
+// phase tracks the current segment; on/turn record the header flags; v and h
+// count ON vertical and horizontal incident edges. An OFF cell uses 0 edges
+// and is not a turn; an ON cell uses 2 edges and is a turn iff v=1 and h=1.
+const degreeTurnSpec = NFA.encodeSpec({
+  startState: { phase: 'node', on: false, turn: false, v: 0, h: 0 },
+  transition: ({ phase, on, turn, v, h }, value) => {
+    if (value === SEGMENT_BREAK) {
+      if (phase === 'afterHeader') return { phase: 'vert', on, turn, v, h };
+      if (phase === 'vert') return { phase: 'horiz', on, turn, v, h };
+      return undefined;
+    }
+    if (phase === 'node') {
+      if (value !== OFF && value !== ON) return undefined;
+      return { phase: 'turn', on: value === ON, turn: false, v: 0, h: 0 };
+    }
+    if (phase === 'turn') {
+      if (value !== NO_TURN && value !== TURN) return undefined;
+      if (!on && value === TURN) return undefined;
+      return { phase: 'afterHeader', on, turn: value === TURN, v: 0, h: 0 };
+    }
+    if (phase === 'vert') {
+      if (value !== OFF && value !== ON) return undefined;
+      const v2 = v + (value === ON ? 1 : 0);
+      if (!on && v2 > 0) return undefined;
+      if (turn && v2 > 1) return undefined;
+      if (v2 > 2) return undefined;
+      return { phase: 'vert', on, turn, v: v2, h };
+    }
+    if (phase === 'horiz') {
+      if (value !== OFF && value !== ON) return undefined;
+      const h2 = h + (value === ON ? 1 : 0);
+      if (!on && h2 > 0) return undefined;
+      if (turn && h2 > 1) return undefined;
+      if (v + h2 > 2) return undefined;
+      return { phase: 'horiz', on, turn, v, h: h2 };
+    }
+    return undefined;
   },
-  accept: ({ done }) => done === true,
-}, geometry.numValues));
+  accept: ({ phase, on, turn, v, h }) =>
+    phase === 'horiz' && (
+      !on
+        ? (v === 0 && h === 0 && !turn)
+        : (turn ? (v === 1 && h === 1) : ((v === 2 && h === 0) || (v === 0 && h === 2)))
+    ),
+}, geometry, { multiSegment: true });
 
-// Box index (1-based, reading order) holding each big circle; box 5 (centre)
-// has none.
-const CIRCLE_BOX = {
-  R1C1: 1, R2C6: 2, R1C8: 3, R5C3: 4, R6C7: 6, R7C5: 8, R8C8: 9, R9C1: 7,
-};
-const boxShapeCells = n => shape.at(graph.box(n));
+const degreeTurns = graph.cells().map(cell => {
+  const { row, col } = parseCellId(cell);
+  const neighbours = graph.neighbours(cell);
+  const vertEdges = neighbours
+    .filter(nb => parseCellId(nb).col === col)
+    .map(nb => edgeBetween(cell, nb));
+  const horizEdges = neighbours
+    .filter(nb => parseCellId(nb).row === row)
+    .map(nb => edgeBetween(cell, nb));
+  return new NFA(
+    degreeTurnSpec,
+    'degree-turn',
+    [cellNode(cell), turnLayer.at(cell)],
+    vertEdges,
+    horizEdges,
+  );
+});
 
-// Each circled box's own turn count equals its circle's digit.
-const turnEquals = Object.entries(CIRCLE_BOX).map(([cell, n]) =>
-  new NFA(turnCountMachine('eq'), 'turn-count', ...boxShapeCells(n), cell));
+// Single-segment NFA over [cell, edge_1, nb_1, edge_2, nb_2, ...]:
+// Every consecutive triple along the closed loop is centered at some ON cell c
+// with its two ON incident edges leading to neighbours n1 and n2. State holds
+// phase ('center' | 'edge' | 'nb'), a 3-bit entropy mask (1=low, 2=mid, 4=high),
+// used edge count (0..2), and whether the current edge is active.
+const entropyBit = (digit) => 1 << Math.floor((digit - 1) / 3);
+const entropicSpec = NFA.encodeSpec({
+  startState: { phase: 'center', mask: 0, used: 0, active: false },
+  transition: ({ phase, mask, used, active }, value) => {
+    if (phase === 'center') {
+      return { phase: 'edge', mask: entropyBit(value), used: 0, active: false };
+    }
+    if (phase === 'edge') {
+      if (value !== OFF && value !== ON) return undefined;
+      if (value === OFF) return { phase: 'nb', mask, used, active: false };
+      if (used >= 2) return undefined;
+      return { phase: 'nb', mask, used: used + 1, active: true };
+    }
+    if (!active) return { phase: 'edge', mask, used, active: false };
+    const bit = entropyBit(value);
+    if (mask & bit) return undefined;
+    return { phase: 'edge', mask: mask | bit, used, active: false };
+  },
+  accept: ({ phase, mask, used }) =>
+    phase === 'edge' && (used === 0 || (used === 2 && mask === 7)),
+}, geometry);
 
-// The 8 circled boxes' turn counts are pairwise distinct (their digits, tied
-// to their true counts above, form the AllDifferent).
-const distinctCircleDigits = new AllDifferent(...Object.keys(CIRCLE_BOX));
+const entropicTriples = graph.cells().map(cell => {
+  const edgeAndNb = graph.neighbours(cell).flatMap(nb => [edgeBetween(cell, nb), nb]);
+  return new NFA(entropicSpec, 'entropic-loop', cell, ...edgeAndNb);
+});
 
-// Box 5's own turn count (no circle to read it from) must still differ from
-// every circled box's turn count.
-const turnDiffersFromBox5 = Object.keys(CIRCLE_BOX).map(cell =>
-  new NFA(turnCountMachine('ne'), 'turn-count-differs', ...boxShapeCells(5), cell));
+// NFA over [circleDigit, ...boxTurns] asserting that the turn count (0..9) of
+// a box without a big circle differs from a given big circle digit (1..9).
+// phase='above' is an accepting sink once the count exceeds the target digit.
+const boxTurnDiffSpec = NFA.encodeSpec({
+  startState: { phase: 'target', target: 0, count: 0 },
+  transition: ({ phase, target, count }, value) => {
+    if (phase === 'target') return { phase: 'scan', target: value, count: 0 };
+    if (value !== NO_TURN && value !== TURN) return undefined;
+    if (phase === 'above') return { phase: 'above', target: 0, count: 0 };
+    const next = count + (value === TURN ? 1 : 0);
+    if (next > target) return { phase: 'above', target: 0, count: 0 };
+    return { phase: 'scan', target, count: next };
+  },
+  accept: ({ phase, target, count }) =>
+    phase === 'above' || (phase === 'scan' && count !== target),
+}, geometry);
+
+// In boxes with a big circle, each cell contributes 1 (NO_TURN) or 2 (TURN),
+// so sum(boxTurns) = 9 + turns = 9 + circleDigit. In the unclued box (Box 5),
+// turns (0..9) must differ from every big circle digit; AllDifferent on the
+// eight big circles ensures all nine box turn counts are pairwise distinct.
+const boxTurnConstraints = graph.boxes().flatMap(box => {
+  const boxTurns = turnLayer.at(box);
+  const circle = bigCircles.find(cell => box.includes(cell));
+  if (circle) {
+    return [new Sum(9, ...boxTurns, [circle, -1])];
+  }
+  return bigCircles.map(c => new NFA(boxTurnDiffSpec, 'box-turn-diff', c, ...boxTurns));
+});
 
 return [
   new Shape('9x9'),
-  shape.toVar('shape'),
-  ...shapeDomains,
-  ...circlesOffLoop,
-  ...edgeRules,
+  loopVar,
+  turnVar,
+  loopLayer.makeReplicate(new Given(loopNode(1, 1), OFF, ON)),
+  turnLayer.makeReplicate(new Given(turnLayer.at('R1C1'), NO_TURN, TURN)),
   ...whiteDots,
-  // Loop cells form a single connected blob under cell adjacency. Sound
-  // (never rejects a genuine single loop) but not a full proof of oneness.
-  new ConnectedValues('VS', [HORIZ, VERT, UL, UR, DL, DR]),
-  ...entropics,
-  ...turnEquals,
-  distinctCircleDigits,
-  ...turnDiffersFromBox5,
+  offLoop,
+  ...degreeTurns,
+  new ConnectedValues('VL', ON),
+  ...entropicTriples,
+  ...boxTurnConstraints,
+  new AllDifferent(...bigCircles),
 ];

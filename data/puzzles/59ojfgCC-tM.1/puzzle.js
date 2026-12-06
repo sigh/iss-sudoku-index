@@ -3,129 +3,139 @@
 // Video: https://www.youtube.com/watch?v=59ojfgCC-tM
 // Source: https://tinyurl.com/ywx4a3s3
 
-// Rules: blacken some cells (no two orthogonally adjacent), then draw a
-// single closed loop through every other cell except the 8 grey clue cells,
-// which are outlined, never blackened and never on the loop. A grey cell's
-// printed number counts the blackened cells along the ray its arrow points,
-// all the way to the grid edge.
+// Rules (from the video's on-screen rules panel; nothing omitted):
+// Blacken some white cells and draw a single closed loop (without
+// intersections or crossings) through all remaining white cells. Blackened
+// cells cannot share an edge with each other. Outlined gray clue cells cannot
+// be part of the loop (nor blackened); each numbered arrow indicates the total
+// number of blackened cells in that direction in the grid.
 //
-// No digits, boxes or Sudoku rules apply anywhere in this puzzle, so the
-// grid is Raw. Every cell holds one "role" value: BLACK, CLUE (the 8 fixed
-// grey cells), or one of six loop shapes recording which of the cell's four
-// edges the loop uses there (a straight or one of four corners). Edge
-// agreement between neighbours joins the per-cell shapes into loops; a clue
-// or black cell never uses an edge, so a loop cell can never point into one.
-//
-// Omitted: that the loop is a *single* loop. Edge agreement gives every loop
-// cell degree 2, and ConnectedValues forces the loop cells into one
-// orthogonally-connected blob, but the rules only forbid the drawn line
-// crossing or reusing a cell -- they say nothing about the loop touching
-// itself -- so this loop may legally run alongside itself, and two separate
-// loops could then sit cell-adjacent while sharing no used edge. That
-// residue is not expressed here.
+// Representation: a 10x10 Raw grid over {OFF=1, ON=2}, where OFF marks either
+// an outlined gray clue cell or a blackened white cell, and ON marks a loop
+// cell. A 19x19 expanded Var layer (VL) carries the loop topology: odd-row,
+// odd-column nodes mirror the 10x10 cells; odd/even and even/odd nodes are the
+// orthogonal edges between adjacent cells; even/even nodes are grid corners
+// pinned OFF. Every cell node uses 2 incident edges if ON and 0 if OFF, and
+// ConnectedValues on ON forces a single non-empty simple closed loop while
+// allowing parallel adjacent segments.
 
-const shape = new Shape('10x10', 8, 'Raw');
-const graph = cellGraph(shape);
+const OFF = 1;
+const ON = 2;
+const ROWS = 10;
+const COLS = 10;
+
+const STEP = { U: [-1, 0], D: [1, 0], L: [0, -1], R: [0, 1] };
+
+const gridShape = new Shape('10x10', 2, 'Raw');
+const graph = cellGraph(gridShape);
 const geometry = graph.gridGeometry();
 const gridCells = graph.cells();
 
-// Role codes: the two off-loop states, then the six ways the loop can pass
-// through a cell (which of its four edges it uses there).
-const BLACK = 1, CLUE = 2, HORIZ = 3, VERT = 4, UL = 5, UR = 6, DL = 7, DR = 8;
-const usesUp = s => s === VERT || s === UL || s === UR;
-const usesDown = s => s === VERT || s === DL || s === DR;
-const usesLeft = s => s === HORIZ || s === UL || s === DL;
-const usesRight = s => s === HORIZ || s === UR || s === DR;
-const LOOP_CODES = [HORIZ, VERT, UL, UR, DL, DR];
-
-// The 8 grey clue cells, transcribed from the payload's clue array. Rows
-// and columns past 9 (row/col 10) need makeCellId: a hand-written 'R10C4'
-// silently matches no cell.
-const arrowClues = {
-  [makeCellId(1, 1)]: { dir: 'down', count: 2 },
-  [makeCellId(1, 7)]: { dir: 'down', count: 5 },
-  [makeCellId(3, 7)]: { dir: 'left', count: 0 },
-  [makeCellId(5, 7)]: { dir: 'left', count: 2 },
-  [makeCellId(6, 4)]: { dir: 'up', count: 2 },
-  [makeCellId(8, 4)]: { dir: 'left', count: 2 },
-  [makeCellId(10, 4)]: { dir: 'up', count: 2 },
-  [makeCellId(10, 10)]: { dir: 'up', count: 2 },
+// Expanded (2*ROWS-1)x(2*COLS-1) loop layer: cells at (odd, odd), edges at
+// (odd, even) and (even, odd), grid corners at (even, even).
+const layer = cellGraph('19x19~2~Raw').makeOverlay('VL');
+const loop = layer.toVar('loop');
+const node = (row, col) => loop.cell(row, col);
+const cellNode = (cell) => {
+  const { row, col } = parseCellId(cell);
+  return node(2 * row - 1, 2 * col - 1);
 };
 
-// Grey cells are clues: never black, never on the loop. Every other cell is
-// black or a loop cell, and cannot use an edge that would leave the grid.
-// One Replicate stamps the full 7-value domain over every non-clue cell;
-// a border cell additionally gets its own narrower Given excluding the
-// edge-leaving codes, and the two intersect (ISS merges same-cell Givens),
-// so the border cell ends up with exactly its filtered set.
-const origin = gridCells[0];
-const PLACEABLE = [BLACK, HORIZ, VERT, UL, UR, DL, DR];
-const isBorder = ({ row, col }) =>
-  row === 1 || row === geometry.numRows || col === 1 || col === geometry.numCols;
-const nonClueCells = gridCells.filter(cell => arrowClues[cell] === undefined);
-const stateDomains = [
-  ...Object.keys(arrowClues).map(cell => new Given(cell, CLUE)),
-  ...nonClueCells
-    .filter(cell => isBorder(parseCellId(cell)))
-    .map(cell => {
-      const { row, col } = parseCellId(cell);
-      const allowed = PLACEABLE.filter(s =>
-        !(row === 1 && usesUp(s)) && !(row === geometry.numRows && usesDown(s)) &&
-        !(col === 1 && usesLeft(s)) && !(col === geometry.numCols && usesRight(s)));
-      return new Given(cell, ...allowed);
-    }),
-  graph.makeReplicate(new Given(origin, ...PLACEABLE), nonClueCells),
+// Eight outlined gray arrow-clue cells, transcribed from the source grid.
+const arrowClues = [
+  { cell: makeCellId(1, 1), dir: 'D', target: 2 },
+  { cell: makeCellId(1, 7), dir: 'D', target: 5 },
+  { cell: makeCellId(3, 7), dir: 'L', target: 0 },
+  { cell: makeCellId(5, 7), dir: 'L', target: 2 },
+  { cell: makeCellId(6, 4), dir: 'U', target: 2 },
+  { cell: makeCellId(8, 4), dir: 'L', target: 2 },
+  { cell: makeCellId(10, 4), dir: 'U', target: 2 },
+  { cell: makeCellId(10, 10), dir: 'U', target: 2 },
 ];
 
-// Neighbour rules, stamped onto each cell that has a right neighbour and each
-// cell that has a down neighbour, so every orthogonal pair is covered once.
-// - edge agreement: the left/upper cell uses the shared edge exactly when the
-//   right/lower one does, which is what joins the per-cell codes into loops.
-//   A CLUE or BLACK cell uses no edge, so a neighbour can never point into it.
-// - no-touch: two black cells may not be orthogonally adjacent.
-const agreeAcross = Pair.fnToKey((a, b) => usesRight(a) === usesLeft(b), geometry);
-const agreeDown = Pair.fnToKey((a, b) => usesDown(a) === usesUp(b), geometry);
-const noTouch = Pair.fnToKey((a, b) => !(a === BLACK && b === BLACK), geometry);
-const neighbourRules = [
-  graph.makeReplicate([
-    new Pair(agreeAcross, 'edge-h', origin, graph.step(origin, 0, 1)),
-    new Pair(noTouch, 'no-touch-h', origin, graph.step(origin, 0, 1)),
-  ], gridCells.filter(cell => graph.step(cell, 0, 1))),
-  graph.makeReplicate([
-    new Pair(agreeDown, 'edge-v', origin, graph.step(origin, 1, 0)),
-    new Pair(noTouch, 'no-touch-v', origin, graph.step(origin, 1, 0)),
-  ], gridCells.filter(cell => graph.step(cell, 1, 0))),
-];
+const clueCells = arrowClues.map(({ cell }) => cell);
+const clueSet = new Set(clueCells);
 
-// --- Arrow clues: count BLACK cells along the ray from a clue cell to the
-// grid edge in its arrow's direction, excluding the clue cell itself.
-const DIRECTIONS = { up: [-1, 0], down: [1, 0], left: [0, -1], right: [0, 1] };
-// graph.ray() includes the cell it starts from, which is the clue itself.
-const rayFrom = (cell, direction) =>
-  graph.ray(cell, ...DIRECTIONS[direction]).slice(1);
+// Gray clue cells cannot be part of the loop (and are excluded from rays and
+// blackened-cell adjacency).
+const cluePins = clueCells.map(cell => new Given(cell, OFF));
 
-// One machine per distinct target count (0, 2 and 5 are the only ones used),
-// scanning the ray and rejecting outright once the count would exceed the
-// target, so the state stays bounded.
-const memo = fn => { const m = new Map(); return k => (m.has(k) ? m : m.set(k, fn(k))).get(k); };
-const countExactly = memo(target => NFA.encodeSpec({
-  startState: { count: 0 },
-  transition: ({ count }, value) => {
-    const next = count + (value === BLACK ? 1 : 0);
-    return next > target ? undefined : { count: next };
+// Tie each board cell to its corresponding cell node on the expanded layer.
+const boardToLayer = gridCells.map(cell =>
+  new SameValues(2, cell, cellNode(cell)));
+
+// Grid corners (even, even) on VL are never part of the loop.
+const cornerNodes = Array.from({ length: ROWS - 1 }, (_, r) =>
+  Array.from({ length: COLS - 1 }, (_, c) => node(2 * r + 2, 2 * c + 2))).flat();
+const cornerPins = layer.makeReplicate(
+  new Given(node(1, 1), OFF), cornerNodes);
+
+// Degree NFA on [cellNode, ...incidentEdgeNodes]: state tracks whether the
+// cell is ON (`on`, initially null before reading cellNode) and how many
+// incident edges are ON (`used`). Accepts iff ON cells have used === 2 and
+// OFF cells have used === 0 (forbidding any ON edge next to an OFF cell).
+const degreeSpec = NFA.encodeSpec({
+  startState: { on: null, used: 0 },
+  transition: ({ on, used }, value) => {
+    if (on === null) return { on: value === ON, used };
+    const nextUsed = used + (value === ON ? 1 : 0);
+    return nextUsed <= (on ? 2 : 0) ? { on, used: nextUsed } : undefined;
   },
-  accept: ({ count }) => count === target,
-}, geometry));
+  accept: ({ on, used }) => on !== null && used === (on ? 2 : 0),
+}, geometry);
 
-const arrowRules = Object.entries(arrowClues).map(([cell, { dir, count }]) =>
-  new NFA(countExactly(count), 'arrow-count', ...rayFrom(cell, dir)));
+// Group cell nodes by their available incident directions (interior, 4 borders,
+// 4 corners) so each multi-cell group collapses into one Replicate.
+const degreeGroups = new Map();
+for (const cell of gridCells) {
+  const { row, col } = parseCellId(cell);
+  const key = (row > 1 ? 'U' : '') + (row < ROWS ? 'D' : '')
+    + (col > 1 ? 'L' : '') + (col < COLS ? 'R' : '');
+  if (!degreeGroups.has(key)) degreeGroups.set(key, []);
+  degreeGroups.get(key).push(cellNode(cell));
+}
+const degrees = [...degreeGroups.values()].map(vertices => {
+  const origin = vertices[0];
+  const tpl = new NFA(
+    degreeSpec, 'loop-degree', origin, ...layer.neighbours(origin));
+  return vertices.length === 1
+    ? tpl
+    : new Replicate(
+      [tpl], Replicate.encodeTargetCells(vertices, origin, layer), origin);
+});
+
+// No two blackened (non-clue OFF) cells share an orthogonal edge.
+const notBothOffKey = Pair.fnToKey(
+  (a, b) => !(a === OFF && b === OFF), geometry);
+const whiteAnchors = (dr, dc) => gridCells.filter(cell => {
+  const other = graph.step(cell, dr, dc);
+  return other && !clueSet.has(cell) && !clueSet.has(other);
+});
+const blackAdjacency = [
+  graph.makeReplicate(
+    new Pair(notBothOffKey, 'no-adj-black-h', makeCellId(1, 1), makeCellId(1, 2)),
+    whiteAnchors(0, 1)),
+  graph.makeReplicate(
+    new Pair(notBothOffKey, 'no-adj-black-v', makeCellId(1, 1), makeCellId(2, 1)),
+    whiteAnchors(1, 0)),
+];
+
+// Each arrow counts blackened (OFF=1) white cells in its direction. Over L
+// white ray cells with values in {1, 2}, having `target` 1s and `L - target`
+// 2s is equivalent to sum = 2 * L - target.
+const arrows = arrowClues.map(({ cell, dir, target }) => {
+  const ray = graph.ray(cell, ...STEP[dir]).slice(1).filter(c => !clueSet.has(c));
+  return new Sum(2 * ray.length - target, ...ray);
+});
 
 return [
-  shape,
-  ...stateDomains,
-  ...neighbourRules,
-  ...arrowRules,
-  // Single connected blob of loop cells: sound but only narrows -- see the
-  // single-loop omission above.
-  new ConnectedValues('', LOOP_CODES),
+  gridShape,
+  loop,
+  ...cluePins,
+  ...boardToLayer,
+  cornerPins,
+  ...degrees,
+  new ConnectedValues('VL', ON),
+  ...blackAdjacency,
+  ...arrows,
 ];

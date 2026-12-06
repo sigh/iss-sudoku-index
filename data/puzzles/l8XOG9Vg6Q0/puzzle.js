@@ -3,216 +3,156 @@
 // Video: https://www.youtube.com/watch?v=l8XOG9Vg6Q0
 // Source: https://sudokupad.app/zyutsxhylp
 
-// Normal sudoku, with the value range widened to 1-11 so one Var overlay can
-// encode the 11 path shapes. Real grid cells are immediately restricted back
-// to 1-9. R5C5 and R3C1 are the degree-1 endpoints; every other cell is off the
-// path or has degree 2. Adjacent cells agree on shared edges, decoded wall
-// edges are forced off, and selected edges are German Whispers. A
-// ConnectedValues over the on-path shape values forces every on-path cell into
-// one connected cell region, ruling out entirely separate extra path/cycle
-// components; it does not by itself rule out an extra piece that runs
-// cell-adjacent to the main path without sharing a used edge.
+// Rules:
+// - Normal 9x9 Sudoku.
+// - Draw an orthogonal simple path from R5C5 to R3C1 without crossing any
+//   thick black wall; adjacent digits along the path differ by at least 5
+//   (German Whisper).
+// - White Kropki dot on R4C6|R5C6: consecutive digits (not all dots given).
+// - Inequality arrow '<' on R1C1|R1C2 points to the smaller digit (R1C2 > R1C1).
+// - Diamonds at R2C9 and R9C8 hold the same digit.
+// - Fog over R1C1/R1C2 is a UI reveal mechanic only; omitted as non-grid UI.
 
 const OFF = 1;
-const U = 2;
-const D = 3;
-const L = 4;
-const R = 5;
-const HORIZ = 6;
-const VERT = 7;
-const UL = 8;
-const UR = 9;
-const DL = 10;
-const DR = 11;
-const VALUE_COUNT = 11;
-
-const ENDPOINT_SHAPES = [U, D, L, R];
-const MIDDLE_SHAPES = [OFF, HORIZ, VERT, UL, UR, DL, DR];
-const GRID_DIGITS = [1, 2, 3, 4, 5, 6, 7, 8, 9];
-
-const usesUp = shape => shape === U || shape === VERT || shape === UL || shape === UR;
-const usesDown = shape => shape === D || shape === VERT || shape === DL || shape === DR;
-const usesLeft = shape => shape === L || shape === HORIZ || shape === UL || shape === DL;
-const usesRight = shape => shape === R || shape === HORIZ || shape === UR || shape === DR;
+const ON = 2;
 
 const graph = cellGraph('9x9');
 const geometry = graph.gridGeometry();
-const shape = graph.makeOverlay('VS');
-const shapeCell = cell => shape.at(cell);
-const gridCells = graph.cells();
-const ON_PATH_SHAPES = [...ENDPOINT_SHAPES, HORIZ, VERT, UL, UR, DL, DR];
 
-const rightAgree = Pair.fnToKey((a, b) => usesRight(a) === usesLeft(b), VALUE_COUNT);
-const downAgree = Pair.fnToKey((a, b) => usesDown(a) === usesUp(b), VALUE_COUNT);
-
-function wallEdgeKeys(lines) {
-  const keys = new Set();
-  for (const line of lines) {
-    for (let i = 1; i < line.length; i++) {
-      const [r1, c1] = line[i - 1];
-      const [r2, c2] = line[i];
-      if (r1 === r2) {
-        const row = r1;
-        const minCol = Math.min(c1, c2);
-        const maxCol = Math.max(c1, c2);
-        if (row >= 1 && row <= 8) {
-          for (let col = minCol + 1; col <= maxCol; col++) {
-            if (col >= 1 && col <= 9) keys.add(`D:R${row}C${col}`);
-          }
-        }
-      } else if (c1 === c2) {
-        const col = c1;
-        const minRow = Math.min(r1, r2);
-        const maxRow = Math.max(r1, r2);
-        if (col >= 1 && col <= 8) {
-          for (let row = minRow + 1; row <= maxRow; row++) {
-            if (row >= 1 && row <= 9) keys.add(`R:R${row}C${col}`);
-          }
-        }
-      }
-    }
-  }
-  return keys;
-}
-
-const wallEdges = wallEdgeKeys([
-  [[8, 2], [6, 2], [6, 6], [8, 6]],
-  [[6, 2], [4, 2], [4, 3]],
-  [[6, 4], [7, 4]],
-  [[6, 5], [4, 5], [4, 4], [5, 4]],
-  [[6, 6], [6, 8]],
-  [[7, 6], [7, 7]],
-  [[4, 4], [3, 4], [3, 2], [2, 2]],
-  [[3, 2], [3, 0], [9, 0], [9, 9], [0, 9], [0, 6], [1, 6]],
-  [[9, 3], [8, 3]],
-  [[9, 5], [8, 5]],
-  [[9, 7], [8, 7]],
-  [[5, 9], [5, 7]],
-  [[1, 9], [1, 8]],
-  [[0, 6], [0, 0], [2, 0], [2, 1]],
-  [[2, 6], [3, 6], [3, 8]],
-  [[3, 7], [2, 7]],
-  [[5, 6], [3, 6], [3, 5]],
-  [[8, 1], [4, 1]],
-  [[7, 8], [8, 8]],
-  [[1, 3], [2, 3]],
-  [[1, 1], [1, 2]],
-]);
-
-function allowedShapes(cell) {
+// 17x17 expanded path layer: odd/odd nodes are 9x9 cells, odd/even and
+// even/odd nodes are orthogonal cell borders, even/even nodes are corners.
+// Keeping corners OFF makes layer adjacency equal to cell-to-incident-edge
+// incidence, so ConnectedValues enforces single-component edge connectivity
+// even when the path runs orthogonally adjacent to itself.
+const layer = cellGraph('17x17~2~Raw').makeOverlay('VL');
+const path = layer.toVar('path');
+const node = (row, col) => path.cell(row, col);
+const cellNode = (cell) => {
   const { row, col } = parseCellId(cell);
-  return (cell === 'R5C5' || cell === 'R3C1' ? ENDPOINT_SHAPES : MIDDLE_SHAPES)
-    .filter(shapeValue =>
-      !(row === 1 && usesUp(shapeValue)) &&
-      !(row === geometry.numRows && usesDown(shapeValue)) &&
-      !(col === 1 && usesLeft(shapeValue)) &&
-      !(col === geometry.numCols && usesRight(shapeValue))
-    );
-}
+  return node(2 * row - 1, 2 * col - 1);
+};
+const edgeNode = (a, b) => {
+  const pa = parseCellId(a);
+  const pb = parseCellId(b);
+  return node(pa.row + pb.row - 1, pa.col + pb.col - 1);
+};
 
-function canUse(shapeValue, direction) {
-  if (direction === 'R') return usesRight(shapeValue);
-  if (direction === 'D') return usesDown(shapeValue);
-  if (direction === 'L') return usesLeft(shapeValue);
-  return usesUp(shapeValue);
-}
+const START = 'R5C5';
+const EXIT = 'R3C1';
+const ENDPOINTS = new Set([START, EXIT]);
 
-const edgeWhisper = (toB) => NFA.encodeSpec({
-  startState: { phase: 'shape' },
-  transition: (state, value) => {
-    if (state.phase === 'shape') return { phase: 'digitA', selected: toB(value) };
-    if (state.phase === 'digitA') return { phase: 'digitB', selected: state.selected, digitA: value };
-    if (!state.selected) return { phase: 'done' };
-    return Math.abs(state.digitA - value) >= 5 ? { phase: 'done' } : undefined;
-  },
-  accept: ({ phase }) => phase === 'done',
-}, VALUE_COUNT);
-
-const rightWhisper = edgeWhisper(usesRight);
-const downWhisper = edgeWhisper(usesDown);
-
-function shapeDomain(cell) {
-  let shapes = allowedShapes(cell);
-  if (wallEdges.has(`R:${cell}`)) shapes = shapes.filter(shapeValue => !canUse(shapeValue, 'R'));
-  if (wallEdges.has(`D:${cell}`)) shapes = shapes.filter(shapeValue => !canUse(shapeValue, 'D'));
-  const leftNeighbour = graph.step(cell, 0, -1);
-  const upNeighbour = graph.step(cell, -1, 0);
-  if (leftNeighbour && wallEdges.has(`R:${leftNeighbour}`)) {
-    shapes = shapes.filter(shapeValue => !canUse(shapeValue, 'L'));
-  }
-  if (upNeighbour && wallEdges.has(`D:${upNeighbour}`)) {
-    shapes = shapes.filter(shapeValue => !canUse(shapeValue, 'U'));
-  }
-  return shapes;
-}
-
-const rightCells = gridCells.filter(cell => graph.step(cell, 0, 1));
-const downCells = gridCells.filter(cell => graph.step(cell, 1, 0));
-
-// Base domain (before border/wall narrowing): the two endpoints get
-// ENDPOINT_SHAPES, every other cell gets MIDDLE_SHAPES. Stamp each base
-// domain over its whole cell group, then let narrower per-cell Givens (border
-// edges, decoded walls) intersect it down where the actual allowed set is
-// smaller -- Givens intersect, so the narrower one wins.
-function baseDomain(cell) {
-  return cell === 'R5C5' || cell === 'R3C1' ? ENDPOINT_SHAPES : MIDDLE_SHAPES;
-}
-const endpointCells = gridCells.filter(cell => cell === 'R5C5' || cell === 'R3C1');
-const middleCells = gridCells.filter(cell => cell !== 'R5C5' && cell !== 'R3C1');
-
-function baseDomainReplicate(cells, values) {
-  const targets = shape.at(cells);
-  return shape.makeReplicate(
-    new Given(shape.cells()[0], ...values), targets);
-}
-const shapeDomainReplicates = [
-  baseDomainReplicate(endpointCells, ENDPOINT_SHAPES),
-  baseDomainReplicate(middleCells, MIDDLE_SHAPES),
+// 47 internal unit wall segments from the 21 drawn thick black edge-path lines.
+const WALL_PAIRS = [
+  // Horizontal walls (21)
+  ['R1C2', 'R2C2'], ['R1C9', 'R2C9'], ['R2C1', 'R3C1'],
+  ['R3C1', 'R4C1'], ['R3C2', 'R4C2'], ['R3C3', 'R4C3'],
+  ['R3C4', 'R4C4'], ['R3C6', 'R4C6'], ['R3C7', 'R4C7'],
+  ['R3C8', 'R4C8'], ['R4C3', 'R5C3'], ['R4C5', 'R5C5'],
+  ['R5C8', 'R6C8'], ['R5C9', 'R6C9'], ['R6C3', 'R7C3'],
+  ['R6C4', 'R7C4'], ['R6C5', 'R7C5'], ['R6C6', 'R7C6'],
+  ['R6C7', 'R7C7'], ['R6C8', 'R7C8'], ['R7C7', 'R8C7'],
+  // Vertical walls (26)
+  ['R1C6', 'R1C7'], ['R2C3', 'R2C4'], ['R3C2', 'R3C3'],
+  ['R3C6', 'R3C7'], ['R3C7', 'R3C8'], ['R4C4', 'R4C5'],
+  ['R4C6', 'R4C7'], ['R5C1', 'R5C2'], ['R5C2', 'R5C3'],
+  ['R5C4', 'R5C5'], ['R5C5', 'R5C6'], ['R5C6', 'R5C7'],
+  ['R6C1', 'R6C2'], ['R6C2', 'R6C3'], ['R6C5', 'R6C6'],
+  ['R7C1', 'R7C2'], ['R7C2', 'R7C3'], ['R7C4', 'R7C5'],
+  ['R7C6', 'R7C7'], ['R8C1', 'R8C2'], ['R8C2', 'R8C3'],
+  ['R8C6', 'R8C7'], ['R8C8', 'R8C9'], ['R9C3', 'R9C4'],
+  ['R9C5', 'R9C6'], ['R9C7', 'R9C8'],
 ];
 
-const narrowerShapeGivens = gridCells.flatMap(cell => {
-  const base = baseDomain(cell);
-  const actual = shapeDomain(cell);
-  return actual.length < base.length ? [new Given(shapeCell(cell), ...actual)] : [];
+const wallSet = new Set(WALL_PAIRS.map(([a, b]) => `${a}|${b}`));
+
+const evenIndices = [2, 4, 6, 8, 10, 12, 14, 16];
+const cornerNodes = evenIndices.flatMap(r =>
+  evenIndices.map(c => node(r, c)));
+const wallNodes = WALL_PAIRS.map(([a, b]) => edgeNode(a, b));
+const blockedNodes = [...cornerNodes, ...wallNodes];
+const blockedSet = new Set(blockedNodes);
+const activeNodes = layer.cells().filter(cell => !blockedSet.has(cell));
+
+// Endpoint degree NFA over [vertex, ...incidentEdges]:
+// phase 'vertex' requires ON; phase 'edge' counts ON incident edges and accepts used === 1.
+const endpointDegreeSpec = NFA.encodeSpec({
+  startState: { phase: 'vertex', used: 0 },
+  transition: ({ phase, used }, value) => {
+    if (phase === 'vertex') {
+      return value === ON ? { phase: 'edge', used: 0 } : undefined;
+    }
+    if (value === OFF) return { phase: 'edge', used };
+    if (value === ON && used === 0) return { phase: 'edge', used: 1 };
+    return undefined;
+  },
+  accept: ({ phase, used }) => phase === 'edge' && used === 1,
+}, geometry);
+
+// Interior degree NFA over [vertex, ...incidentEdges]:
+// phase 'vertex' branches to 'off' (0 ON edges) or 'on' (counts ON edges, accepts used === 2).
+const interiorDegreeSpec = NFA.encodeSpec({
+  startState: { phase: 'vertex', used: 0 },
+  transition: ({ phase, used }, value) => {
+    if (phase === 'vertex') {
+      if (value === OFF) return { phase: 'off', used: 0 };
+      if (value === ON) return { phase: 'on', used: 0 };
+      return undefined;
+    }
+    if (phase === 'off') return value === OFF ? { phase: 'off', used: 0 } : undefined;
+    if (value === OFF) return { phase: 'on', used };
+    if (value === ON && used < 2) return { phase: 'on', used: used + 1 };
+    return undefined;
+  },
+  accept: ({ phase, used }) => phase === 'off' || (phase === 'on' && used === 2),
+}, geometry);
+
+const degrees = graph.cells().map(cell => {
+  const vertex = cellNode(cell);
+  const spec = ENDPOINTS.has(cell) ? endpointDegreeSpec : interiorDegreeSpec;
+  const label = ENDPOINTS.has(cell) ? 'endpoint-degree' : 'path-degree';
+  return new NFA(spec, label, vertex, ...layer.neighbours(vertex));
 });
 
-const whisperNfas = gridCells.flatMap(cell => {
-  const nfas = [];
-  const rightNeighbour = graph.step(cell, 0, 1);
-  if (rightNeighbour) {
-    nfas.push(new NFA(rightWhisper, 'maze-whisper', shapeCell(cell), cell, rightNeighbour));
-  }
-  const downNeighbour = graph.step(cell, 1, 0);
-  if (downNeighbour) {
-    nfas.push(new NFA(downWhisper, 'maze-whisper', shapeCell(cell), cell, downNeighbour));
-  }
-  return nfas;
-});
+// Conditional German Whisper NFA over [edge, cellA, cellB]:
+// 'edge' branches on OFF ('skipA' -> 'skipB' -> 'done', unconstrained) or ON
+// ('readA' -> 'readB' holding cellA's digit -> 'done' when |cellB - cellA| >= 5).
+const whisperEdgeSpec = NFA.encodeSpec({
+  startState: { phase: 'edge', first: 0 },
+  transition: ({ phase, first }, value) => {
+    if (phase === 'edge') {
+      if (value === OFF) return { phase: 'skipA', first: 0 };
+      if (value === ON) return { phase: 'readA', first: 0 };
+      return undefined;
+    }
+    if (phase === 'skipA') return { phase: 'skipB', first: 0 };
+    if (phase === 'skipB') return { phase: 'done', first: 0 };
+    if (phase === 'readA') return { phase: 'readB', first: value };
+    if (phase === 'readB') {
+      return Math.abs(value - first) >= 5 ? { phase: 'done', first: 0 } : undefined;
+    }
+    return undefined;
+  },
+  accept: ({ phase }) => phase === 'done',
+}, geometry);
+
+const openEdges = graph.cells().flatMap(a =>
+  [graph.step(a, 0, 1), graph.step(a, 1, 0)]
+    .filter(b => b && !wallSet.has(`${a}|${b}`))
+    .map(b => [a, b]));
+
+const whisperEdges = openEdges.map(([a, b]) =>
+  new NFA(whisperEdgeSpec, 'whisper-edge', edgeNode(a, b), a, b));
 
 return [
-  new Shape('9x9', 11),
-  shape.toVar('path shape'),
-  // Every on-path cell (shape != OFF) forms one connected cell region. Sound
-  // to add (the genuine single path is cell-connected), and it rules out an
-  // extra path/cycle component that is entirely separate from the main path.
-  new ConnectedValues('VS', ON_PATH_SHAPES),
-  graph.makeReplicate(
-    [new Given('R1C1', ...GRID_DIGITS)],
-    gridCells,
-  ),
-  ...shapeDomainReplicates,
-  ...narrowerShapeGivens,
-  shape.makeReplicate(
-    [new Pair(rightAgree, 'path-edge', shapeCell('R1C1'), shapeCell('R1C2'))],
-    shape.at(rightCells),
-  ),
-  shape.makeReplicate(
-    [new Pair(downAgree, 'path-edge', shapeCell('R1C1'), shapeCell('R2C1'))],
-    shape.at(downCells),
-  ),
-  ...whisperNfas,
+  new Shape('9x9'),
+  path,
+  layer.makeReplicate(new Given(node(1, 1), OFF, ON), activeNodes),
+  layer.makeReplicate(new Given(node(1, 1), OFF), blockedNodes),
+  ...degrees,
+  new ConnectedValues('VL', ON),
+  ...whisperEdges,
+  // Drawn clues: white Kropki dot, '<' arrow pointing to R1C1, and two diamonds.
   new WhiteDot('R4C6', 'R5C6'),
-  // Arrow points to the smaller digit: R1C2 > R1C1.
   new GreaterThan('R1C2', 'R1C1'),
   new SameValues(2, 'R2C9', 'R9C8'),
 ];

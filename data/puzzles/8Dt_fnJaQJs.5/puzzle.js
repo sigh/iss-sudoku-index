@@ -3,75 +3,93 @@
 // Video: https://www.youtube.com/watch?v=8Dt_fnJaQJs
 // Source: https://app.crackingthecryptic.com/sudoku/rNFffthDhj
 
-// One puzzle across three 6x6 grids (A, B, C), each published on its own page:
-//   A https://app.crackingthecryptic.com/sudoku/rNFffthDhj
-//   B https://app.crackingthecryptic.com/sudoku/bMtQ29Qq7D
-//   C https://app.crackingthecryptic.com/sudoku/G7MfBMnB8h
-// Grid A is the main grid; grids B and C are full-grid Var overlays.
-// Rules:
-// - Every grid: 1-6 in each row, column and 2x3 box.
-// - Grid A: digits along an arrow sum to the number in the circle.
-// - Grid B: digits in a cage must not repeat, and sum to the total given.
-// - Grid C: digits on a marked diagonal must not repeat (both diagonals drawn).
-// - If two cells in any two grids have the same letter written in them, those
-//   cells must contain the same digit.
+// Three linked 6x6 Sudokus ("A Trio of Trios") stacked vertically on an 18x6
+// Raw board (values 1-6):
+//   - Grid A (rows 1-6):  https://app.crackingthecryptic.com/sudoku/rNFffthDhj
+//   - Grid B (rows 7-12): https://app.crackingthecryptic.com/sudoku/bMtQ29Qq7D
+//   - Grid C (rows 13-18): https://app.crackingthecryptic.com/sudoku/G7MfBMnB8h
+//
+// Rules encoded (nothing omitted):
+//   - 1-6 must appear once each in every row, column, and 2x3 box of each grid.
+//   - Grid A: digits along an arrow sum to the digit in its circle.
+//   - Grid B: digits in a cage do not repeat and sum to the given total.
+//   - Grid C: digits on each marked diagonal do not repeat.
+//   - Across grids: cells carrying the same letter (A-H) hold the same digit.
 
-const shape = new Shape('6x6');
+const shape = new Shape('18x6', '1-6', 'Raw');
 const graph = cellGraph(shape);
-const gridB = graph.makeOverlay('VB');
-const gridC = graph.makeOverlay('VC');
 
-// Latin-square houses of the two overlay grids (grid A's come from the Shape).
-const overlayHouses = [gridB, gridC].flatMap(grid =>
-  grid.rowsColumnsBoxes().map(house => new AllDifferent(...house)));
+const GRID_ROW_OFFSET = { A: 0, B: 6, C: 12 };
+const at = (grid, r, c) => makeCellId(GRID_ROW_OFFSET[grid] + r, c);
 
-// Grid A arrows, circle first, from page A's drawn arrows.
-const arrows = [
-  ['R3C2', 'R2C3', 'R1C4'],
-  ['R3C3', 'R2C4', 'R1C5', 'R1C6'],
-  ['R4C4', 'R5C3', 'R6C2', 'R6C1'],
-  ['R6C3', 'R5C4', 'R4C5'],
-].map(cells => new Arrow(...cells));
+// Standard 6x6 Sudoku houses (rows, columns, 2x3 boxes) across all three grids.
+const rowHouses = graph.makeReplicate(
+  new AllDifferent(...graph.row('R1C1')),
+  Array.from({ length: 18 }, (_, i) => makeCellId(i + 1, 1)),
+);
+const colHouses = graph.makeReplicate(
+  new AllDifferent(...graph.block('R1C1', 6, 1)),
+  [1, 7, 13].flatMap(r => [1, 2, 3, 4, 5, 6].map(c => makeCellId(r, c))),
+);
+const boxHouses = graph.makeReplicate(
+  new AllDifferent(...graph.block('R1C1', 2, 3)),
+  Array.from({ length: 9 }, (_, i) => 1 + 2 * i)
+    .flatMap(r => [1, 4].map(c => makeCellId(r, c))),
+);
 
-// Grid B killer cages [total, cells], from page B's cage list.
-const cages = [
-  [8, ['R2C1', 'R3C1']],
-  [6, ['R3C2', 'R2C2', 'R2C3']],
-  [7, ['R2C4', 'R2C5', 'R3C5']],
-  [10, ['R2C6', 'R3C6']],
-  [7, ['R4C2', 'R5C2', 'R5C3']],
-  [15, ['R5C4', 'R5C5', 'R4C5']],
-].map(([total, cells]) => new Cage(total, ...gridB.at(cells)));
+// Grid A: 4 drawn arrows (bulb first, followed by arm cells).
+const gridAArrows = [
+  [[3, 2], [2, 3], [1, 4]],
+  [[3, 3], [2, 4], [1, 5], [1, 6]],
+  [[4, 4], [5, 3], [6, 2], [6, 1]],
+  [[6, 3], [5, 4], [4, 5]],
+].map(cells => new Arrow(...cells.map(([r, c]) => at('A', r, c))));
 
-// Grid C givens, from page C's given digits.
-const givens = [['R1C3', 3], ['R2C4', 3], ['R5C3', 6], ['R6C4', 1]]
-  .map(([cell, value]) => new Given(gridC.at(cell), value));
+// Grid B: 6 drawn killer cages ([total, cells]).
+const gridBCages = [
+  [8, [[2, 1], [3, 1]]],
+  [6, [[2, 2], [2, 3], [3, 2]]],
+  [7, [[2, 4], [2, 5], [3, 5]]],
+  [10, [[2, 6], [3, 6]]],
+  [7, [[4, 2], [5, 2], [5, 3]]],
+  [15, [[4, 5], [5, 4], [5, 5]]],
+].map(([total, cells]) => new Cage(total, ...cells.map(([r, c]) => at('B', r, c))));
 
-// Grid C's two corner-to-corner diagonals.
-const diagonals = [
-  [1, 2, 3, 4, 5, 6].map(i => makeCellId(i, i)),
-  [1, 2, 3, 4, 5, 6].map(i => makeCellId(i, 7 - i)),
-].map(cells => new AllDifferent(...gridC.at(cells)));
+// Grid C: 4 given digits ([row, col, digit]).
+const gridCGivens = [
+  [1, 3, 3],
+  [2, 4, 3],
+  [5, 3, 6],
+  [6, 4, 1],
+].map(([r, c, digit]) => new Given(at('C', r, c), digit));
 
-// Letter positions, identical on every page that prints a letter: A-D appear in
-// grids A and C, E-H in grids B and C.
-const letters = {
-  A: 'R1C1', B: 'R2C1', C: 'R5C6', D: 'R6C6',
-  E: 'R1C6', F: 'R3C1', G: 'R4C6', H: 'R6C1',
-};
-const sameLetter = [
-  ...['A', 'B', 'C', 'D'].map(l => [letters[l], gridC.at(letters[l])]),
-  ...['E', 'F', 'G', 'H'].map(l => [gridB.at(letters[l]), gridC.at(letters[l])]),
-].map(pair => new SameValues(2, ...pair));
+// Grid C: 2 drawn corner-to-corner blue diagonals (no repeats).
+const gridCDiagonals = [
+  new AllDifferent(...[1, 2, 3, 4, 5, 6].map(i => at('C', i, i))),
+  new AllDifferent(...[1, 2, 3, 4, 5, 6].map(i => at('C', i, 7 - i))),
+];
+
+// Cross-grid letter overlays A-H: two cells with the same letter share a digit.
+const letterLinks = [
+  ['A', ['A', 1, 1], ['C', 1, 1]],
+  ['B', ['A', 2, 1], ['C', 2, 1]],
+  ['C', ['A', 5, 6], ['C', 5, 6]],
+  ['D', ['A', 6, 6], ['C', 6, 6]],
+  ['E', ['B', 1, 6], ['C', 1, 6]],
+  ['F', ['B', 3, 1], ['C', 3, 1]],
+  ['G', ['B', 4, 6], ['C', 4, 6]],
+  ['H', ['B', 6, 1], ['C', 6, 1]],
+].map(([, [g1, r1, c1], [g2, r2, c2]]) =>
+  new SameValues(2, at(g1, r1, c1), at(g2, r2, c2)));
 
 return [
   shape,
-  gridB.toVar('Grid B'),
-  gridC.toVar('Grid C'),
-  ...overlayHouses,
-  ...arrows,
-  ...cages,
-  ...givens,
-  ...diagonals,
-  ...sameLetter,
+  rowHouses,
+  colHouses,
+  boxHouses,
+  ...gridAArrows,
+  ...gridBCages,
+  ...gridCGivens,
+  ...gridCDiagonals,
+  ...letterLinks,
 ];

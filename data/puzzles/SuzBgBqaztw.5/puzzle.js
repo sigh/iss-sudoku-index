@@ -3,80 +3,87 @@
 // Video: https://www.youtube.com/watch?v=SuzBgBqaztw
 // Source: https://tinyurl.com/y5srv6e5
 
-// Four overlapping 4x4, 5x5, 6x6, and 7x7 Sudokus use digits 1 through their
-// respective sizes.  Rows, columns, and the outlined regions are all distinct.
-// VS is the source canvas: its shared cells let the four grids use one value.
-// A Raw main grid's rows/columns are individually capped at 16 cells, so the
-// 19x7 canvas cannot be the main grid; it stays a Var group.
-const S = new Var('S', '19x7 source canvas', '19x7');
-const cell = (r, c) => S.cell(r, c);
-const grid = (r0, c0, n) =>
-  Array.from({ length: n }, (_, r) =>
-    Array.from({ length: n }, (_, c) => cell(r0 + r, c0 + c)));
-const houses = (g) => [
-  ...g.map(row => new AllDifferent(...row)),
-  ...g[0].map((_, c) => new AllDifferent(...g.map(row => row[c]))),
+// Overlapping 4x4, 5x5, 6x6, and 7x7 sudokus stacked top to bottom on a 19x7
+// canvas, each sharing one row with the adjacent grid. Within each NxN grid,
+// digits 1..N appear once in every row, column, and outlined region (regular
+// 2x2 boxes for 4x4, regular 2x3 boxes for 6x6, and irregular regions for 5x5
+// and 7x7). Unused canvas cells outside all four grids are pinned to 0;
+// ContainExact('1_..._N', ...) on every house keeps 0 and out-of-range digits
+// out of each sub-grid.
+
+const shape = new Shape('19x7', '0-7', 'Raw');
+
+const range = (start, count) =>
+  Array.from({length: count}, (_, i) => start + i);
+
+const regularBoxes = (r0, c0, size, boxH, boxW) =>
+  range(0, size / boxH).flatMap(br =>
+    range(0, size / boxW).map(bc =>
+      range(0, boxH).flatMap(dr =>
+        range(0, boxW).map(dc => [r0 + br * boxH + dr, c0 + bc * boxW + dc]))));
+
+// Irregular 5x5 regions (R4-R8, C2-C6), traced from the drawn red region borders.
+const REGIONS_5X5 = [
+  [[4, 2], [4, 3], [5, 2], [5, 3], [6, 3]],
+  [[4, 4], [4, 5], [4, 6], [5, 4], [6, 4]],
+  [[5, 5], [5, 6], [6, 5], [6, 6], [7, 6]],
+  [[6, 2], [7, 2], [7, 3], [8, 2], [8, 3]],
+  [[7, 4], [7, 5], [8, 4], [8, 5], [8, 6]],
 ];
 
-const four = grid(1, 2, 4);
-const five = grid(4, 2, 5);
-const six = grid(8, 1, 6);
-const seven = grid(13, 1, 7);
+// Irregular 7x7 regions (R13-R19, C1-C7), traced from the drawn red region borders.
+const REGIONS_7X7 = [
+  [[13, 1], [13, 2], [13, 3], [14, 1], [14, 2], [15, 1], [16, 1]],
+  [[13, 4], [13, 5], [13, 6], [13, 7], [14, 6], [14, 7], [15, 7]],
+  [[14, 3], [14, 4], [14, 5], [15, 2], [15, 3], [15, 4], [15, 5]],
+  [[15, 6], [16, 2], [16, 3], [16, 4], [16, 5], [16, 6], [17, 2]],
+  [[16, 7], [17, 7], [18, 6], [18, 7], [19, 5], [19, 6], [19, 7]],
+  [[17, 1], [18, 1], [18, 2], [19, 1], [19, 2], [19, 3], [19, 4]],
+  [[17, 3], [17, 4], [17, 5], [17, 6], [18, 3], [18, 4], [18, 5]],
+];
 
-// The red outlined paths draw these five 5-cell regions.
-const regions5 = [
-  ['R4C2', 'R4C3', 'R5C2', 'R5C3', 'R6C3'],
-  ['R4C4', 'R4C5', 'R4C6', 'R5C4', 'R6C4'],
-  ['R5C5', 'R5C6', 'R6C5', 'R6C6', 'R7C6'],
-  ['R6C2', 'R7C2', 'R7C3', 'R8C2', 'R8C3'],
-  ['R7C4', 'R7C5', 'R8C4', 'R8C5', 'R8C6'],
-].map(region => region.map(id => cell(...id.match(/\d+/g).map(Number))));
+// Sub-grid spans [topRow, leftCol, size] from the drawn outer frame and overlap strips.
+const SUBGRIDS = [
+  {r0: 1, c0: 2, size: 4, regions: regularBoxes(1, 2, 4, 2, 2)},
+  {r0: 4, c0: 2, size: 5, regions: REGIONS_5X5},
+  {r0: 8, c0: 1, size: 6, regions: regularBoxes(8, 1, 6, 2, 3)},
+  {r0: 13, c0: 1, size: 7, regions: REGIONS_7X7},
+];
 
-// The red outlined paths draw these seven 7-cell regions.
-const regions7 = [
-  ['R13C1', 'R13C2', 'R13C3', 'R14C1', 'R14C2', 'R15C1', 'R16C1'],
-  ['R13C4', 'R13C5', 'R13C6', 'R13C7', 'R14C6', 'R14C7', 'R15C7'],
-  ['R14C3', 'R14C4', 'R14C5', 'R15C2', 'R15C3', 'R15C4', 'R15C5'],
-  ['R15C6', 'R16C2', 'R16C3', 'R16C4', 'R16C5', 'R16C6', 'R17C2'],
-  ['R16C7', 'R17C7', 'R18C6', 'R18C7', 'R19C5', 'R19C6', 'R19C7'],
-  ['R17C1', 'R18C1', 'R18C2', 'R19C1', 'R19C2', 'R19C3', 'R19C4'],
-  ['R17C3', 'R17C4', 'R17C5', 'R17C6', 'R18C3', 'R18C4', 'R18C5'],
-].map(region => region.map(id => cell(...id.match(/\d+/g).map(Number))));
+const inAnySubgrid = (r, c) => SUBGRIDS.some(
+  ({r0, c0, size}) => r >= r0 && r < r0 + size && c >= c0 && c < c0 + size);
 
-const regularRegions = (g, h, w) =>
-  Array.from({ length: g.length / h }, (_, br) =>
-    Array.from({ length: g.length / w }, (_, bc) =>
-      Array.from({ length: h }, (_, r) =>
-        Array.from({ length: w }, (_, c) => g[br * h + r][bc * w + c])).flat())).flat();
-const gridLayers = [four, five, six, seven];
-const active = new Map();
-for (const g of gridLayers)
-  for (const id of g.flat())
-    active.set(id, Math.min(active.get(id) || g.length, g.length));
-// In an overlap, the smaller grid's alphabet is the cell's available range.
-const domains = [...active].map(([id, n]) =>
-  new Given(id, ...Array.from({ length: n }, (_, i) => i + 1)));
-// Cells outside every grid have no rule; pin them to remove that
-// encoding-introduced freedom without constraining the puzzle.
-const padding = Array.from({ length: 19 }, (_, r) =>
-  Array.from({ length: 7 }, (_, c) => cell(r + 1, c + 1))
-    .filter(id => !active.has(id))
-    .map(id => new Given(id, 1))).flat();
-// Provenance: the puzzle's drawn givens, transcribed as [row, col, value].
-const givens = [
-  [1, 2, 1], [1, 4, 2], [4, 3, 3], [4, 5, 4], [7, 4, 4], [7, 6, 1],
-  [10, 2, 3], [10, 4, 2], [10, 6, 4], [13, 1, 4], [13, 3, 1],
-  [13, 5, 5], [13, 7, 7], [16, 2, 7], [16, 4, 2], [16, 6, 4],
+const houseConstraints = SUBGRIDS.flatMap(({r0, c0, size, regions}) => {
+  const digits = range(1, size).join('_');
+  const rows = range(0, size).map(dr =>
+    range(0, size).map(dc => makeCellId(r0 + dr, c0 + dc)));
+  const cols = range(0, size).map(dc =>
+    range(0, size).map(dr => makeCellId(r0 + dr, c0 + dc)));
+  const regs = regions.map(reg => reg.map(([r, c]) => makeCellId(r, c)));
+  return [...rows, ...cols, ...regs].map(
+    house => new ContainExact(digits, ...house));
+});
+
+// Unused 19x7 canvas cells masked out by the drawn white grid lines.
+const outsideConstraints = range(1, 19).flatMap(r =>
+  range(1, 7)
+    .filter(c => !inAnySubgrid(r, c))
+    .map(c => new Given(makeCellId(r, c), 0)));
+
+// Printed givens [row, col, digit] from the puzzle grid.
+const GIVENS = [
+  [1, 2, 1], [1, 4, 2],
+  [4, 3, 3], [4, 5, 4],
+  [7, 4, 4], [7, 6, 1],
+  [10, 2, 3], [10, 4, 2], [10, 6, 4],
+  [13, 1, 4], [13, 3, 1], [13, 5, 5], [13, 7, 7],
+  [16, 2, 7], [16, 4, 2], [16, 6, 4],
   [19, 1, 3], [19, 3, 6], [19, 5, 4], [19, 7, 2],
-].map(([r, c, value]) => new Given(cell(r, c), value));
+].map(([r, c, digit]) => new Given(makeCellId(r, c), digit));
 
 return [
-  // The Raw 1x1 carrier grid is unused; pinned so it does not add a
-  // model-only x7 symmetry.
-  new Shape('1x1', 7, 'Raw'), new Given('R1C1', 1), S,
-  ...padding, ...domains, ...givens,
-  ...houses(four), ...regularRegions(four, 2, 2).map(r => new AllDifferent(...r)),
-  ...houses(five), ...regions5.map(r => new AllDifferent(...r)),
-  ...houses(six), ...regularRegions(six, 2, 3).map(r => new AllDifferent(...r)),
-  ...houses(seven), ...regions7.map(r => new AllDifferent(...r)),
+  shape,
+  ...houseConstraints,
+  ...outsideConstraints,
+  ...GIVENS,
 ];

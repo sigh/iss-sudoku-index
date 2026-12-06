@@ -3,153 +3,166 @@
 // Video: https://www.youtube.com/watch?v=JAiHhqHCaK8
 // Source: https://bit.ly/2Bgx2bW
 
-// Rules:
-//   Normal Sudoku rules apply. Place some blocks in the grid. Digits in grey
-//   cells will be the clues for the number of blocks in the given direction.
-//   Blocks cannot touch orthogonally. The remainder of the grid (not blocks or
-//   clues) must be a part of a single continuous non-intersecting loop. Also,
-//   the loop can only turn in a cell containing an odd digit.
-//
-// Every cell holds a Sudoku digit, and independently every cell is exactly one
-// of: one of the nine drawn grey clue cells, a block, or a cell the loop runs
-// through. That three-way state is the VS overlay below; the loop runs through
-// cell centres, moves orthogonally, and goes straight or turns within a cell.
-//
-// Omitted: that the loop is a *single* loop. Edge agreement makes every loop
-// cell degree 2 and ConnectedValues forces the loop cells into one
-// orthogonally-connected blob, but this loop may run alongside itself, so two
-// separate loops can be cell-adjacent while sharing no used edge. That residue
-// is not expressed here.
-//
-// The arrow drawn in each grey cell carries a direction index 0-3 rather than a
-// compass direction; which index means which direction is a convention of the
-// drawing format and is not recorded in the source. Every index-to-direction
-// bijection that survives the emptiness test below is therefore carried as a
-// disjunction, rather than one being picked.
+// Normal 9x9 Sudoku rules. Place some blocks in the grid; blocks cannot touch
+// orthogonally. Grey cells are directional clues (neither blocks nor on the
+// loop) whose Sudoku digits equal the number of blocks in the arrow's direction
+// to the grid edge. All remaining cells (neither blocks nor clues) form a
+// single continuous non-intersecting orthogonal loop that may only turn in
+// cells containing an odd digit.
 
+const OFF = 1, ON = 2;
+
+const shape = new Shape('9x9');
 const graph = cellGraph('9x9');
-const geometry = graph.gridGeometry();
-const shape = graph.makeOverlay('VS');
 
-// VS codes: the two off-loop states, then the six ways the loop can pass
-// through a cell (which of its four edges the loop uses).
-const BLOCK = 1, CLUE = 2, HORIZ = 3, VERT = 4, UL = 5, UR = 6, DL = 7, DR = 8;
-const usesUp = s => s === VERT || s === UL || s === UR;
-const usesDown = s => s === VERT || s === DL || s === DR;
-const usesLeft = s => s === HORIZ || s === UL || s === DL;
-const usesRight = s => s === HORIZ || s === UR || s === DR;
-const isTurn = s => s >= UL;      // the four corner codes
-const LOOP_CODES = [HORIZ, VERT, UL, UR, DL, DR];
-
-// The 18 digits printed in the grid.
-const givens = {
-  R1C5: 6, R1C9: 9, R2C2: 9, R2C8: 6, R3C4: 4,
-  R4C4: 7, R4C8: 8, R5C1: 8, R5C5: 4, R5C9: 5,
-  R6C2: 2, R6C6: 9, R7C6: 8, R8C2: 3, R8C3: 6,
-  R8C8: 7, R9C1: 2, R9C5: 7,
-};
-
-// The nine grey cells, each holding an arrow instead of a printed digit, with
-// the direction index that arrow carries.
-const arrowClues = {
-  R1C1: 2, R1C3: 3, R3C3: 3, R4C7: 1,
-  R5C3: 2, R6C5: 2, R7C8: 3, R8C4: 1, R8C5: 0,
-};
-const clueCells = Object.keys(arrowClues);
-
-// Grey cells are clues, never blocks and never on the loop; every other cell is
-// a block or a loop cell, and cannot use an edge that leaves the grid.
-const PLACEABLE = [BLOCK, HORIZ, VERT, UL, UR, DL, DR];
-const stateDomains = graph.cells().map(cell => {
-  if (arrowClues[cell] !== undefined) return new Given(shape.at(cell), CLUE);
+// 17x17 expanded loop layer: odd (r,c) are grid cells (ON=loop, OFF=block on
+// non-clue cells and OFF=inactive on clue cells); odd/even nodes are orthogonal
+// grid edges; even/even nodes are corners (always OFF).
+const layer = cellGraph('17x17~2~Raw').makeOverlay('VL');
+const loop = layer.toVar('loop');
+const node = (row, col) => loop.cell(row, col);
+const cellNode = (cell) => {
   const { row, col } = parseCellId(cell);
-  const allowed = PLACEABLE.filter(s =>
-    !(row === 1 && usesUp(s)) && !(row === geometry.numRows && usesDown(s)) &&
-    !(col === 1 && usesLeft(s)) && !(col === geometry.numCols && usesRight(s)));
-  return new Given(shape.at(cell), ...allowed);
+  return node(2 * row - 1, 2 * col - 1);
+};
+const edgeNodes = (cell) => {
+  const { row, col } = parseCellId(cell);
+  const r = 2 * row - 1;
+  const c = 2 * col - 1;
+  return {
+    vEdges: [r > 1 ? node(r - 1, c) : null, r < 17 ? node(r + 1, c) : null].filter(Boolean),
+    hEdges: [c > 1 ? node(r, c - 1) : null, c < 17 ? node(r, c + 1) : null].filter(Boolean),
+  };
+};
+
+// Givens from the Penpa+ number layer.
+const givens = [
+  ['R1C5', 6], ['R1C9', 9],
+  ['R2C2', 9], ['R2C8', 6],
+  ['R3C4', 4],
+  ['R4C4', 7], ['R4C8', 8],
+  ['R5C1', 8], ['R5C5', 4], ['R5C9', 5],
+  ['R6C2', 2], ['R6C6', 9],
+  ['R7C6', 8],
+  ['R8C2', 3], ['R8C3', 6], ['R8C8', 7],
+  ['R9C1', 2], ['R9C5', 7],
+].map(([cell, digit]) => new Given(cell, digit));
+
+// Grey directional clue cells from the Penpa+ surface and arrow-number layers.
+// [cell, dRow, dCol]
+const clues = [
+  ['R1C1', 0, 1],
+  ['R1C3', 1, 0],
+  ['R3C3', 1, 0],
+  ['R4C7', 0, -1],
+  ['R5C3', 0, 1],
+  ['R6C5', 0, 1],
+  ['R7C8', 1, 0],
+  ['R8C4', 0, -1],
+  ['R8C5', -1, 0],
+];
+const clueSet = new Set(clues.map(([cell]) => cell));
+
+// Grey clue cells, all edges touching them, and all layer corners are OFF.
+const offNodes = [...new Set([
+  ...clues.flatMap(([cell]) => {
+    const { vEdges, hEdges } = edgeNodes(cell);
+    return [cellNode(cell), ...vEdges, ...hEdges];
+  }),
+  ...Array.from({ length: 8 }, (_, i) =>
+    Array.from({ length: 8 }, (_, j) => node(2 * i + 2, 2 * j + 2))
+  ).flat(),
+])];
+const offPins = new Replicate(
+  [new Given(offNodes[0], OFF)],
+  Replicate.encodeTargetCells(offNodes, offNodes[0], layer),
+  offNodes[0],
+);
+
+// Non-clue cell loop degree and turn parity:
+// Reads segments [digit, cellNode], vEdges, hEdges.
+// - phase 'digit' -> 'node' -> 'beforeV' -> 'v' (vertical edge count) -> 'h' (horizontal edge count).
+// - OFF cell (block): 0 incident edges used.
+// - ON cell (loop): 2 incident edges used; if digit is even, must go straight (v === 0 or v === 2).
+const cellLoopSpec = NFA.encodeSpec({
+  startState: { phase: 'digit', odd: false, on: false, v: 0, h: 0 },
+  transition: (state, value) => {
+    if (value === SEGMENT_BREAK) {
+      if (state.phase === 'beforeV') return { ...state, phase: 'v' };
+      if (state.phase === 'v') return { ...state, phase: 'h' };
+      return undefined;
+    }
+    if (state.phase === 'digit') {
+      return { ...state, phase: 'node', odd: value % 2 === 1 };
+    }
+    if (state.phase === 'node') {
+      if (value !== OFF && value !== ON) return undefined;
+      return { ...state, phase: 'beforeV', on: value === ON };
+    }
+    if (state.phase === 'v') {
+      if (value !== OFF && value !== ON) return undefined;
+      const v = state.v + (value === ON ? 1 : 0);
+      if (!state.on && v > 0) return undefined;
+      if (v > 2) return undefined;
+      return { ...state, v };
+    }
+    if (state.phase === 'h') {
+      if (value !== OFF && value !== ON) return undefined;
+      const h = state.h + (value === ON ? 1 : 0);
+      if (!state.on && h > 0) return undefined;
+      if (state.v + h > 2) return undefined;
+      if (!state.odd && state.v === 1 && h === 1) return undefined;
+      return { ...state, h };
+    }
+    return undefined;
+  },
+  accept: (state) => state.phase === 'h' && (
+    state.on
+      ? state.v + state.h === 2 && (state.odd || state.v !== 1)
+      : state.v === 0 && state.h === 0
+  ),
+}, shape, { multiSegment: true });
+
+const cellLoop = graph.cells()
+  .filter(cell => !clueSet.has(cell))
+  .map(cell => {
+    const { vEdges, hEdges } = edgeNodes(cell);
+    return new NFA(cellLoopSpec, 'cell-loop', [cell, cellNode(cell)], vEdges, hEdges);
+  });
+
+// Blocks (OFF on non-clue cells) cannot touch orthogonally.
+const noAdjBlocksKey = Pair.fnToKey((a, b) => !(a === OFF && b === OFF), shape);
+const noAdjBlocks = [[0, 1], [1, 0]].map(([dr, dc]) => {
+  const starts = graph.cells()
+    .filter(cell => {
+      const next = graph.step(cell, dr, dc);
+      return !clueSet.has(cell) && next && !clueSet.has(next);
+    })
+    .map(cellNode);
+  const base = node(1, 1);
+  const partner = node(1 + 2 * dr, 1 + 2 * dc);
+  return new Replicate(
+    [new Pair(noAdjBlocksKey, 'no-adjacent-blocks', base, partner)],
+    Replicate.encodeTargetCells(starts, base, layer),
+    base,
+  );
 });
 
-// Neighbour rules, stamped onto each cell that has a right neighbour and each
-// cell that has a down neighbour, so every orthogonal pair is covered once.
-// - edge agreement: the left/upper cell uses the shared edge exactly when the
-//   right/lower one does, which is what joins the per-cell codes into loops.
-// - no-touch: two blocks may not be orthogonally adjacent.
-const agreeAcross = Pair.fnToKey((a, b) => usesRight(a) === usesLeft(b), geometry);
-const agreeDown = Pair.fnToKey((a, b) => usesDown(a) === usesUp(b), geometry);
-const noTouch = Pair.fnToKey((a, b) => !(a === BLOCK && b === BLOCK), geometry);
-// The overlay's first cell shadows R1C1, which has both a right and a down
-// neighbour, so it can carry both templates.
-const origin = graph.cells()[0];
-const neighbourRules = [
-  shape.makeReplicate([
-    new Pair(agreeAcross, 'edge-h', ...shape.at([origin, graph.step(origin, 0, 1)])),
-    new Pair(noTouch, 'no-touch-h', ...shape.at([origin, graph.step(origin, 0, 1)])),
-  ], shape.at(graph.cells().filter(cell => graph.step(cell, 0, 1)))),
-  shape.makeReplicate([
-    new Pair(agreeDown, 'edge-v', ...shape.at([origin, graph.step(origin, 1, 0)])),
-    new Pair(noTouch, 'no-touch-v', ...shape.at([origin, graph.step(origin, 1, 0)])),
-  ], shape.at(graph.cells().filter(cell => graph.step(cell, 1, 0)))),
-];
-
-// A cell's digit against its own loop code: a turn needs an odd digit.
-const turnNeedsOdd = Pair.fnToKey(
-  (digit, state) => !isTurn(state) || digit % 2 === 1, geometry);
-const turnRules = graph.cells().map(
-  cell => new Pair(turnNeedsOdd, 'turn-odd', cell, shape.at(cell)));
-
-// --- Arrow clues.
-const DIRECTIONS = { up: [-1, 0], down: [1, 0], left: [0, -1], right: [0, 1] };
-// graph.ray() includes the cell it starts from, which is the clue itself.
-const rayFrom = (cell, direction) =>
-  graph.ray(cell, ...DIRECTIONS[direction]).slice(1);
-
-// The most blocks a ray could ever hold: a block sits on neither a grey cell nor
-// a cell orthogonally next to another block, so each maximal grey-free run of
-// length L holds at most ceil(L / 2).
-const rayCapacity = cells => {
-  let total = 0, run = 0;
-  for (const cell of cells) {
-    if (arrowClues[cell] !== undefined) { total += (run + 1) >> 1; run = 0; }
-    else run++;
-  }
-  return total + ((run + 1) >> 1);
-};
-
-const permutations = xs => xs.length <= 1 ? [xs] : xs.flatMap(
-  (x, i) => permutations([...xs.slice(0, i), ...xs.slice(i + 1)]).map(p => [x, ...p]));
-// A clue digit is a Sudoku digit, so it is at least 1; an index whose ray can
-// hold no block at all therefore makes that whole bijection unsatisfiable. This
-// drops 16 of the 24 bijections (R1C1 has no cell above it or to its left, and
-// R1C3 none above it), leaving 8 live readings.
-const assignments = permutations(Object.keys(DIRECTIONS)).filter(
-  perm => clueCells.every(
-    cell => rayCapacity(rayFrom(cell, perm[arrowClues[cell]])) >= 1));
-
-// Reads the clue cell's digit as the target, then counts BLOCK codes along the
-// ray; the count is clamped one past the target, which is a dead end.
-const countBlocks = NFA.encodeSpec({
-  startState: { target: null, count: 0 },
-  transition: (state, value) => {
-    if (value === SEGMENT_BREAK) return state;
-    if (state.target === null) return { target: value, count: 0 };
-    const count = state.count + (value === BLOCK ? 1 : 0);
-    return { target: state.target, count: Math.min(count, state.target + 1) };
-  },
-  accept: ({ target, count }) => target !== null && count === target,
-  maxDepth: 10,   // 1 clue cell + at most 8 ray cells + 1 segment break
-}, geometry, { multiSegment: true });
-
-const arrowRules = new Or(assignments.map(perm => new And(
-  clueCells.map(cell => new NFA(countBlocks, 'arrow-count',
-    [cell], shape.at(rayFrom(cell, perm[arrowClues[cell]])))))));
+// Grey directional clues: each non-clue ray cell has cellNode = 1 (block) or 2 (loop),
+// so sum(cellNode) = 2 * len - blocks, giving clueDigit + sum(cellNode) = 2 * len.
+const clueSums = clues.map(([cell, dr, dc]) => {
+  const ray = graph.ray(cell, dr, dc).slice(1).filter(c => !clueSet.has(c));
+  return new Sum(2 * ray.length, cell, ...ray.map(cellNode));
+});
 
 return [
-  new Shape('9x9'),
-  ...Object.entries(givens).map(([cell, digit]) => new Given(cell, digit)),
-  shape.toVar('cell state'),
-  ...stateDomains,
-  ...neighbourRules,
-  ...turnRules,
-  arrowRules,
-  new ConnectedValues('VS', LOOP_CODES),
+  shape,
+  loop,
+  layer.makeReplicate(new Given(node(1, 1), OFF, ON)),
+  ...givens,
+  offPins,
+  ...cellLoop,
+  ...noAdjBlocks,
+  ...clueSums,
+  new ConnectedValues('VL', ON),
 ];
