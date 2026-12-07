@@ -1,5 +1,5 @@
 {
-  "generated_at": "2026-12-06T13:38:35.122562+00:00",
+  "generated_at": "2026-12-06T13:56:51.495821+00:00",
   "rows": [
     {
       "puzzle_id": "0UqQuRU7Lr4",
@@ -94328,31 +94328,32 @@
         "https://app.crackingthecryptic.com/sudoku/mJ84P77h6g"
       ],
       "date": "2023-04-01",
-      "status": "partial",
+      "status": "validated",
       "constraint_types": [
         "0-9",
         "RegionSameValues",
+        "Var",
         "Between",
         "Whisper",
         "Renban",
         "Arrow",
-        "Or",
-        "Modular",
         "WhiteDot",
+        "SameValues",
         "Thermo",
+        "Regex",
         "AllDifferent",
         "Given"
       ],
-      "search_completed": false,
-      "hit_cap": true,
-      "unique_solution": false,
-      "solutions_found": 113,
+      "search_completed": true,
+      "hit_cap": false,
+      "unique_solution": true,
+      "solutions_found": 1,
       "expected_solutions": null,
-      "guesses": 1009,
-      "solve_ms": 19.7,
-      "iss_size": 462,
-      "iss_url_length": 499,
-      "script_size": 5398
+      "guesses": 186,
+      "solve_ms": 3.3,
+      "iss_size": 558,
+      "iss_url_length": 603,
+      "script_size": 4083
     },
     {
       "puzzle_id": "6Occv5hd0tI",
@@ -103533,7 +103534,7 @@
         "https://app.crackingthecryptic.com/sudoku/pf8979mT6F"
       ],
       "date": "2022-12-14",
-      "status": "partial",
+      "status": "too-slow",
       "constraint_types": [
         "NoBoxes",
         "ChaosConstruction",
@@ -103548,11 +103549,11 @@
       "unique_solution": null,
       "solutions_found": 0,
       "expected_solutions": null,
-      "guesses": 54753,
-      "solve_ms": 5611.5,
-      "iss_size": 23326,
-      "iss_url_length": 23374,
-      "script_size": 6139
+      "guesses": 274005,
+      "solve_ms": 6667.8,
+      "iss_size": 23333,
+      "iss_url_length": 23381,
+      "script_size": 5810
     },
     {
       "puzzle_id": "wzzam3mp-QE",

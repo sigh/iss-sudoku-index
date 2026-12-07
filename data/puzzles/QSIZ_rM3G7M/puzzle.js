@@ -11,19 +11,14 @@
 //  2. A few region border segments are given: three drawn black unit edges,
 //     each separating two cells that therefore lie in different regions.
 //  3. Blue lines are region sum lines: the region borders cut each line into
-//     segments, and every segment of one line sums to the same total. A line
-//     that leaves a region and comes back contributes two separate segments,
-//     each of which must hit the total on its own ("distinct segments within
-//     the same region are not summed together"), so segments are the maximal
-//     runs of the line's own walk order, not per-region groupings.
-//
-// Omitted: the rules say the borders separate a line into "two or more"
-// segments. Read as a requirement, that forbids a line from lying wholly
-// inside one region. It is encoded only where the grid forces it anyway --
-// the 15-cell and 11-cell lines are longer than a 9-cell region, so they are
-// necessarily cut -- and is not imposed on the four short lines (3 and 4
-// cells), which are left free to sit in a single region. The equal-sum rule
-// itself is encoded for all six lines.
+//     two or more segments, and every segment of one line sums to the same
+//     total. A line that leaves a region and comes back contributes two
+//     separate segments, each of which must hit the total on its own
+//     ("distinct segments within the same region are not summed together"),
+//     so segments are the maximal runs of the line's own walk order, not
+//     per-region groupings. "Two or more" is a requirement: no line may lie
+//     wholly inside one region (the setter's rules clarification on the
+//     original posting).
 
 // The six blue strokes, each in the order its stroke is drawn.
 const LINES = [
@@ -96,7 +91,7 @@ const MAX_SEGMENT_SUM = 45;
 // BORDER flag closes it, either fixing the line's total (`target`, 0 while
 // still unknown -- no segment can total 0) or checking against it. `accept`
 // checks the final, unclosed segment; a line with no border at all ends with
-// target still 0 and is accepted, which is the omission noted at the top.
+// target still 0 and is rejected, since it must carry two or more segments.
 const segmentSumSpec = {
   startState: { onValue: true, target: 0, sum: 0 },
   transition({ onValue, target, sum }, value) {
@@ -111,7 +106,7 @@ const segmentSumSpec = {
     if (sum !== target) return undefined;
     return { onValue: true, target, sum: 0 };
   },
-  accept: ({ onValue, target, sum }) => !onValue && (target === 0 || sum === target),
+  accept: ({ onValue, target, sum }) => !onValue && target !== 0 && sum === target,
 };
 
 const borderFlagNFA = NFA.encodeSpec(borderFlagSpec, 9);
