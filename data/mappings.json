@@ -1,5 +1,5 @@
 {
-  "generated_at": "2026-12-12T09:38:16.179754+00:00",
+  "generated_at": "2026-12-12T12:28:02.217537+00:00",
   "rows": [
     {
       "puzzle_id": "ZnnBfIFMuKA",
@@ -298,8 +298,8 @@
       "unique_solution": null,
       "solutions_found": 1,
       "expected_solutions": null,
-      "guesses": 208794,
-      "solve_ms": 6099.4,
+      "guesses": 218833,
+      "solve_ms": 7267.0,
       "iss_size": 12054,
       "iss_url_length": 11280,
       "script_size": 5659
@@ -2579,7 +2579,7 @@
         "https://sudokupad.app/pk72qqn9hy"
       ],
       "date": "2026-11-01",
-      "status": "too-slow",
+      "status": "validated",
       "constraint_types": [
         "Var",
         "Or",
@@ -2591,13 +2591,13 @@
         "Sum",
         "Given"
       ],
-      "search_completed": false,
-      "hit_cap": true,
-      "unique_solution": null,
-      "solutions_found": 0,
+      "search_completed": true,
+      "hit_cap": false,
+      "unique_solution": true,
+      "solutions_found": 1,
       "expected_solutions": null,
-      "guesses": 1087004,
-      "solve_ms": 2795.7,
+      "guesses": 75008,
+      "solve_ms": 873.9,
       "iss_size": 15675,
       "iss_url_length": 14466,
       "script_size": 2505
@@ -40346,7 +40346,7 @@
         "https://yusitnikov.github.io/puzzletv/#4-superposition"
       ],
       "date": "2025-04-20",
-      "status": "too-slow",
+      "status": "validated",
       "constraint_types": [
         "Raw 12x12",
         "1-6",
@@ -40356,13 +40356,13 @@
         "ContainExact",
         "Given"
       ],
-      "search_completed": false,
-      "hit_cap": true,
-      "unique_solution": null,
+      "search_completed": true,
+      "hit_cap": false,
+      "unique_solution": true,
       "solutions_found": 1,
       "expected_solutions": null,
-      "guesses": 714293,
-      "solve_ms": 810.2,
+      "guesses": 332,
+      "solve_ms": 3.9,
       "iss_size": 5904,
       "iss_url_length": 5835,
       "script_size": 5627
@@ -40377,7 +40377,7 @@
         "https://yusitnikov.github.io/puzzletv/#5-fractionally-harder"
       ],
       "date": "2025-04-20",
-      "status": "too-slow",
+      "status": "validated",
       "constraint_types": [
         "Raw 12x12",
         "1-6",
@@ -40387,13 +40387,13 @@
         "ContainExact",
         "Given"
       ],
-      "search_completed": false,
-      "hit_cap": true,
-      "unique_solution": null,
-      "solutions_found": 0,
+      "search_completed": true,
+      "hit_cap": false,
+      "unique_solution": true,
+      "solutions_found": 1,
       "expected_solutions": null,
-      "guesses": 724646,
-      "solve_ms": 947.3,
+      "guesses": 2339,
+      "solve_ms": 8.3,
       "iss_size": 5513,
       "iss_url_length": 5463,
       "script_size": 7538
@@ -46464,10 +46464,10 @@
       "search_completed": false,
       "hit_cap": true,
       "unique_solution": null,
-      "solutions_found": 0,
+      "solutions_found": 1,
       "expected_solutions": null,
-      "guesses": 319201,
-      "solve_ms": 18454.9,
+      "guesses": 121809,
+      "solve_ms": 7228.8,
       "iss_size": 44551,
       "iss_url_length": 44571,
       "script_size": 8145
@@ -47042,7 +47042,7 @@
         "https://sudokupad.app/i2r7za43kv"
       ],
       "date": "2025-01-10",
-      "status": "too-slow",
+      "status": "validated",
       "constraint_types": [
         "Raw 11x11",
         "0-9",
@@ -47139,13 +47139,13 @@
         "NFA: whisper",
         "Given"
       ],
-      "search_completed": false,
-      "hit_cap": true,
-      "unique_solution": null,
+      "search_completed": true,
+      "hit_cap": false,
+      "unique_solution": true,
       "solutions_found": 1,
       "expected_solutions": null,
-      "guesses": 332609,
-      "solve_ms": 58234.4,
+      "guesses": 18824,
+      "solve_ms": 730.2,
       "iss_size": 43644,
       "iss_url_length": 43207,
       "script_size": 10889
@@ -62072,7 +62072,7 @@
         "https://app.crackingthecryptic.com/olig7yj3gj"
       ],
       "date": "2024-06-07",
-      "status": "too-slow",
+      "status": "validated",
       "constraint_types": [
         "Var",
         "Replicate",
@@ -62095,13 +62095,13 @@
         "NFA: doubler sandwich C9=18",
         "Given"
       ],
-      "search_completed": false,
-      "hit_cap": true,
-      "unique_solution": null,
-      "solutions_found": 0,
+      "search_completed": true,
+      "hit_cap": false,
+      "unique_solution": true,
+      "solutions_found": 1,
       "expected_solutions": null,
-      "guesses": 114145,
-      "solve_ms": 36139.2,
+      "guesses": 21703,
+      "solve_ms": 2434.4,
       "iss_size": 33276,
       "iss_url_length": 33360,
       "script_size": 3955
@@ -64832,7 +64832,7 @@
         "https://sudokupad.app/24t19yk4uf"
       ],
       "date": "2024-04-26",
-      "status": "too-slow",
+      "status": "validated",
       "constraint_types": [
         "0-13",
         "Var",
@@ -64844,13 +64844,13 @@
         "Pair: consecutive digits",
         "Given"
       ],
-      "search_completed": false,
-      "hit_cap": true,
-      "unique_solution": null,
+      "search_completed": true,
+      "hit_cap": false,
+      "unique_solution": true,
       "solutions_found": 1,
       "expected_solutions": null,
-      "guesses": 2764989,
-      "solve_ms": 16859.5,
+      "guesses": 106163,
+      "solve_ms": 330.6,
       "iss_size": 7497,
       "iss_url_length": 7544,
       "script_size": 6048
@@ -65074,7 +65074,7 @@
         "https://app.crackingthecryptic.com/Gf8p33BmMb"
       ],
       "date": "2024-04-23",
-      "status": "too-slow",
+      "status": "validated",
       "constraint_types": [
         "Var",
         "Replicate",
@@ -65095,13 +65095,13 @@
         "NFA: green line values",
         "Given"
       ],
-      "search_completed": false,
-      "hit_cap": true,
-      "unique_solution": null,
-      "solutions_found": 0,
+      "search_completed": true,
+      "hit_cap": false,
+      "unique_solution": true,
+      "solutions_found": 1,
       "expected_solutions": null,
-      "guesses": 248803,
-      "solve_ms": 40378.6,
+      "guesses": 3034,
+      "solve_ms": 266.9,
       "iss_size": 13525,
       "iss_url_length": 13582,
       "script_size": 4032
@@ -68531,7 +68531,7 @@
         "https://sudokupad.app/0ham0u0jtt"
       ],
       "date": "2024-02-28",
-      "status": "too-slow",
+      "status": "validated",
       "constraint_types": [
         "0-9",
         "Var",
@@ -68548,13 +68548,13 @@
         "NFA: same difference",
         "Given"
       ],
-      "search_completed": false,
-      "hit_cap": true,
-      "unique_solution": null,
+      "search_completed": true,
+      "hit_cap": false,
+      "unique_solution": true,
       "solutions_found": 1,
       "expected_solutions": null,
-      "guesses": 1941773,
-      "solve_ms": 29317.1,
+      "guesses": 59843,
+      "solve_ms": 266.5,
       "iss_size": 11409,
       "iss_url_length": 11392,
       "script_size": 9008
@@ -76708,7 +76708,7 @@
         "https://app.crackingthecryptic.com/sudoku/FL38N7nN23"
       ],
       "date": "2023-10-30",
-      "status": "too-slow",
+      "status": "validated",
       "constraint_types": [
         "Raw 9x9",
         "1-5",
@@ -76720,13 +76720,13 @@
         "NFA: cage sum 12",
         "NFA: cage sum 9"
       ],
-      "search_completed": false,
-      "hit_cap": true,
-      "unique_solution": null,
+      "search_completed": true,
+      "hit_cap": false,
+      "unique_solution": true,
       "solutions_found": 1,
       "expected_solutions": null,
-      "guesses": 3409106,
-      "solve_ms": 15856.1,
+      "guesses": 2870,
+      "solve_ms": 23.6,
       "iss_size": 11283,
       "iss_url_length": 11186,
       "script_size": 3336
@@ -78457,7 +78457,7 @@
         "https://sudokupad.app/588su8gaub"
       ],
       "date": "2023-10-11",
-      "status": "too-slow",
+      "status": "validated",
       "constraint_types": [
         "Var",
         "ContainExact",
@@ -78478,13 +78478,13 @@
         "NFA: effective cage 15",
         "NFA: effective cage 25"
       ],
-      "search_completed": false,
-      "hit_cap": true,
-      "unique_solution": null,
-      "solutions_found": 0,
+      "search_completed": true,
+      "hit_cap": false,
+      "unique_solution": true,
+      "solutions_found": 1,
       "expected_solutions": null,
-      "guesses": 289922,
-      "solve_ms": 48389.9,
+      "guesses": 50780,
+      "solve_ms": 5073.6,
       "iss_size": 14654,
       "iss_url_length": 14721,
       "script_size": 3236
@@ -80386,7 +80386,7 @@
         "https://app.crackingthecryptic.com/sudoku/MTtdF66hqN"
       ],
       "date": "2023-09-20",
-      "status": "too-slow",
+      "status": "validated",
       "constraint_types": [
         "Var",
         "Or",
@@ -80405,13 +80405,13 @@
         "NFA: AF5",
         "Given"
       ],
-      "search_completed": false,
-      "hit_cap": true,
-      "unique_solution": null,
+      "search_completed": true,
+      "hit_cap": false,
+      "unique_solution": true,
       "solutions_found": 1,
       "expected_solutions": null,
-      "guesses": 1077208,
-      "solve_ms": 26739.7,
+      "guesses": 126908,
+      "solve_ms": 1115.3,
       "iss_size": 4777,
       "iss_url_length": 4562,
       "script_size": 7356
@@ -91032,7 +91032,7 @@
         "https://app.crackingthecryptic.com/sudoku/rT277BN3dF"
       ],
       "date": "2023-05-19",
-      "status": "too-slow",
+      "status": "validated",
       "constraint_types": [
         "Arrow",
         "Var",
@@ -91040,13 +91040,13 @@
         "NFA: wormhole-eq",
         "Given"
       ],
-      "search_completed": false,
-      "hit_cap": true,
-      "unique_solution": null,
-      "solutions_found": 0,
+      "search_completed": true,
+      "hit_cap": false,
+      "unique_solution": true,
+      "solutions_found": 1,
       "expected_solutions": null,
-      "guesses": 1643846,
-      "solve_ms": 32939.8,
+      "guesses": 263396,
+      "solve_ms": 2052.7,
       "iss_size": 2309,
       "iss_url_length": 2380,
       "script_size": 4238
@@ -92980,7 +92980,7 @@
         "https://app.crackingthecryptic.com/sudoku/jPmjLqHfbp"
       ],
       "date": "2023-04-26",
-      "status": "too-slow",
+      "status": "validated",
       "constraint_types": [
         "Var",
         "Replicate",
@@ -92992,13 +92992,13 @@
         "Sum",
         "Given"
       ],
-      "search_completed": false,
-      "hit_cap": true,
-      "unique_solution": null,
-      "solutions_found": 0,
+      "search_completed": true,
+      "hit_cap": false,
+      "unique_solution": true,
+      "solutions_found": 1,
       "expected_solutions": null,
-      "guesses": 588824,
-      "solve_ms": 4376.2,
+      "guesses": 1028,
+      "solve_ms": 15.7,
       "iss_size": 11457,
       "iss_url_length": 10749,
       "script_size": 4410
@@ -93142,7 +93142,7 @@
         "https://app.crackingthecryptic.com/sudoku/4qJrNJh6tP"
       ],
       "date": "2023-04-25",
-      "status": "too-slow",
+      "status": "validated",
       "constraint_types": [
         "Var",
         "Replicate",
@@ -93154,13 +93154,13 @@
         "NFA: cage-sum",
         "Given"
       ],
-      "search_completed": false,
-      "hit_cap": true,
-      "unique_solution": null,
+      "search_completed": true,
+      "hit_cap": false,
+      "unique_solution": true,
       "solutions_found": 1,
       "expected_solutions": null,
-      "guesses": 485456,
-      "solve_ms": 5261.4,
+      "guesses": 37585,
+      "solve_ms": 297.0,
       "iss_size": 9305,
       "iss_url_length": 9288,
       "script_size": 4946
@@ -100876,7 +100876,7 @@
         "https://app.crackingthecryptic.com/sudoku/29B449j9RJ"
       ],
       "date": "2023-01-25",
-      "status": "too-slow",
+      "status": "validated",
       "constraint_types": [
         "Var",
         "Replicate",
@@ -100887,13 +100887,13 @@
         "NFA: box vampire digit",
         "Given"
       ],
-      "search_completed": false,
-      "hit_cap": true,
-      "unique_solution": null,
-      "solutions_found": 0,
+      "search_completed": true,
+      "hit_cap": false,
+      "unique_solution": true,
+      "solutions_found": 1,
       "expected_solutions": null,
-      "guesses": 591176,
-      "solve_ms": 41732.6,
+      "guesses": 25865,
+      "solve_ms": 2148.1,
       "iss_size": 44536,
       "iss_url_length": 44572,
       "script_size": 5259
@@ -159581,7 +159581,7 @@
         "https://app.crackingthecryptic.com/sudoku/Dgtf7gGM4L"
       ],
       "date": "2021-02-18",
-      "status": "too-slow",
+      "status": "validated",
       "constraint_types": [
         "1-10",
         "Var",
@@ -159595,13 +159595,13 @@
         "NFA: snake-shape",
         "Given"
       ],
-      "search_completed": false,
-      "hit_cap": true,
-      "unique_solution": null,
-      "solutions_found": 0,
+      "search_completed": true,
+      "hit_cap": false,
+      "unique_solution": true,
+      "solutions_found": 1,
       "expected_solutions": null,
-      "guesses": 11069,
-      "solve_ms": 9673.4,
+      "guesses": 2429,
+      "solve_ms": 353.2,
       "iss_size": 150487,
       "iss_url_length": 146938,
       "script_size": 13344
@@ -181521,10 +181521,10 @@
       "search_completed": false,
       "hit_cap": true,
       "unique_solution": null,
-      "solutions_found": 0,
+      "solutions_found": 1,
       "expected_solutions": null,
-      "guesses": 666676,
-      "solve_ms": 3154.7,
+      "guesses": 1190481,
+      "solve_ms": 3985.0,
       "iss_size": 3610,
       "iss_url_length": 3635,
       "script_size": 5653
@@ -188329,10 +188329,10 @@
       "search_completed": false,
       "hit_cap": true,
       "unique_solution": null,
-      "solutions_found": 0,
+      "solutions_found": 1,
       "expected_solutions": null,
-      "guesses": 440543,
-      "solve_ms": 1736.8,
+      "guesses": 1190491,
+      "solve_ms": 2022.1,
       "iss_size": 2357,
       "iss_url_length": 2392,
       "script_size": 3240
@@ -188346,7 +188346,7 @@
         "https://cracking-the-cryptic.web.app/sudoku/hrD6pHTQn4"
       ],
       "date": "2019-07-07",
-      "status": "too-slow",
+      "status": "validated",
       "constraint_types": [
         "Raw 9x9",
         "ContainExact",
@@ -188371,13 +188371,13 @@
         "NFA: mineCount9",
         "Given"
       ],
-      "search_completed": false,
-      "hit_cap": true,
-      "unique_solution": null,
+      "search_completed": true,
+      "hit_cap": false,
+      "unique_solution": true,
       "solutions_found": 1,
       "expected_solutions": null,
-      "guesses": 518147,
-      "solve_ms": 2004.0,
+      "guesses": 27,
+      "solve_ms": 1.9,
       "iss_size": 3180,
       "iss_url_length": 3203,
       "script_size": 3508

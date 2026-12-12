@@ -1,5 +1,5 @@
 {
-  "generated_at": "2026-12-12T09:38:16.179754+00:00",
+  "generated_at": "2026-12-12T12:28:02.217537+00:00",
   "rows": [
     {
       "puzzle_id": "ZnnBfIFMuKA",
@@ -298,8 +298,8 @@
       "unique_solution": null,
       "solutions_found": 1,
       "expected_solutions": null,
-      "guesses": 208794,
-      "solve_ms": 6099.4,
+      "guesses": 218833,
+      "solve_ms": 7267.0,
       "iss_size": 12054,
       "iss_url_length": 11280,
       "script_size": 5659
@@ -2579,7 +2579,7 @@
         "https://sudokupad.app/pk72qqn9hy"
       ],
       "date": "2026-11-01",
-      "status": "too-slow",
+      "status": "validated",
       "constraint_types": [
         "Var",
         "Or",
@@ -2591,13 +2591,13 @@
         "Sum",
         "Given"
       ],
-      "search_completed": false,
-      "hit_cap": true,
-      "unique_solution": null,
-      "solutions_found": 0,
+      "search_completed": true,
+      "hit_cap": false,
+      "unique_solution": true,
+      "solutions_found": 1,
       "expected_solutions": null,
-      "guesses": 1087004,
-      "solve_ms": 2795.7,
+      "guesses": 75008,
+      "solve_ms": 873.9,
       "iss_size": 15675,
       "iss_url_length": 14466,
       "script_size": 2505
