@@ -1,0 +1,4 @@
+.~R1C7_7~R3C3_5~R4C4_5~R4C6_7~R6C4_2~R6C6_4~R7C7_8~R9C3_9
+.Replicate~_7f_7f_7f_7f_D
+.Pair~W6MrhSp0KmO5QD~_SquareSumOrDiff~R1C1~R1C2
+.End

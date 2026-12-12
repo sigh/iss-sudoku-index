@@ -1,6 +1,310 @@
 {
-  "generated_at": "2026-12-06T13:56:51.495821+00:00",
+  "generated_at": "2026-12-12T01:24:59.456530+00:00",
   "rows": [
+    {
+      "puzzle_id": "xYCyfudnNxs",
+      "puzzle_title": "Algae",
+      "video_title": "Algae",
+      "author": "Evan",
+      "sources": [
+        "https://sudokupad.app/y82dvel3ul"
+      ],
+      "date": "2026-09-02",
+      "status": "validated",
+      "constraint_types": [
+        "Whisper",
+        "Given"
+      ],
+      "search_completed": true,
+      "hit_cap": false,
+      "unique_solution": true,
+      "solutions_found": 1,
+      "expected_solutions": null,
+      "guesses": 533,
+      "solve_ms": 14.2,
+      "iss_size": 260,
+      "iss_url_length": 305,
+      "script_size": 786
+    },
+    {
+      "puzzle_id": "vzY1CD1shcc",
+      "puzzle_title": "Base 2",
+      "video_title": "Can A Sudoku Teach You Interesting Maths?",
+      "author": "Hanks",
+      "sources": [
+        "https://sudokupad.app/dnz6khw1tf"
+      ],
+      "date": "2026-09-02",
+      "status": "validated",
+      "constraint_types": [
+        "0-8",
+        "WhiteDot",
+        "Pair: green line",
+        "Pair: X",
+        "Pair: white dot",
+        "Pair: V",
+        "NFA: region sum line",
+        "NFA: arrow",
+        "NFA: killer cage"
+      ],
+      "search_completed": true,
+      "hit_cap": false,
+      "unique_solution": true,
+      "solutions_found": 1,
+      "expected_solutions": null,
+      "guesses": 200,
+      "solve_ms": 16.7,
+      "iss_size": 7177,
+      "iss_url_length": 7232,
+      "script_size": 6144
+    },
+    {
+      "puzzle_id": "f4jR6RtQlGc",
+      "puzzle_title": "Dutch Thermos Tell No Tales",
+      "video_title": "A new Dutch Twist on Sudoku",
+      "author": "The Bard",
+      "sources": [
+        "https://sudokupad.app/casiq3outn"
+      ],
+      "date": "2026-09-01",
+      "status": "validated",
+      "constraint_types": [
+        "Thermo",
+        "Whisper",
+        "V",
+        "WhiteDot"
+      ],
+      "search_completed": true,
+      "hit_cap": false,
+      "unique_solution": true,
+      "solutions_found": 1,
+      "expected_solutions": null,
+      "guesses": 0,
+      "solve_ms": 4.4,
+      "iss_size": 614,
+      "iss_url_length": 636,
+      "script_size": 2308
+    },
+    {
+      "puzzle_id": "UNqWl3TNa7c",
+      "puzzle_title": "Ascents Traversed Evenly",
+      "video_title": "The Computer Can't Solve It. Can He?",
+      "author": "Kaktuslav",
+      "sources": [
+        "https://sudokupad.app/fghtxbkux0"
+      ],
+      "date": "2026-09-01",
+      "status": "validated",
+      "constraint_types": [
+        "DoubleArrow",
+        "Given"
+      ],
+      "search_completed": true,
+      "hit_cap": false,
+      "unique_solution": true,
+      "solutions_found": 1,
+      "expected_solutions": null,
+      "guesses": 26470,
+      "solve_ms": 338.6,
+      "iss_size": 396,
+      "iss_url_length": 435,
+      "script_size": 1613
+    },
+    {
+      "puzzle_id": "azhcl6ZWI0U",
+      "puzzle_title": "Querulous",
+      "video_title": "An Absolutely Incredible Sudoku Feat",
+      "author": "Nicolas Duhail",
+      "sources": [
+        "https://sudokupad.app/2jar2lhcc5"
+      ],
+      "date": "2026-08-31",
+      "status": "validated",
+      "constraint_types": [
+        "AntiKnight",
+        "Modular",
+        "Entropic",
+        "Renban",
+        "Whisper",
+        "RegionSumLine",
+        "AllDifferent",
+        "EqualSum",
+        "PairX: nabner"
+      ],
+      "search_completed": true,
+      "hit_cap": false,
+      "unique_solution": true,
+      "solutions_found": 1,
+      "expected_solutions": null,
+      "guesses": 444,
+      "solve_ms": 20.2,
+      "iss_size": 411,
+      "iss_url_length": 453,
+      "script_size": 1977
+    },
+    {
+      "puzzle_id": "Fu4IrQ_kVj8",
+      "puzzle_title": "Every hit counts",
+      "video_title": "Sorry Sudoku Solver Tries To Make Amends",
+      "author": "Ratfinkz",
+      "sources": [
+        "https://sudokupad.app/gfx29v36nv"
+      ],
+      "date": "2026-08-31",
+      "status": "validated",
+      "constraint_types": [
+        "AllDifferent",
+        "NFA: hit-point",
+        "NFA: diamond-line-count",
+        "Given"
+      ],
+      "search_completed": true,
+      "hit_cap": false,
+      "unique_solution": true,
+      "solutions_found": 1,
+      "expected_solutions": null,
+      "guesses": 41,
+      "solve_ms": 39.4,
+      "iss_size": 4460,
+      "iss_url_length": 4502,
+      "script_size": 4647
+    },
+    {
+      "puzzle_id": "s-EdidUeryM",
+      "puzzle_title": "Renbarrows: Consecutive Consequences",
+      "video_title": "Wacky Lines I can't Keep track of",
+      "author": "LogzMort & MaizeGator",
+      "sources": [
+        "https://sudokupad.app/jkljkw93m8"
+      ],
+      "date": "2026-08-30",
+      "status": "validated",
+      "constraint_types": [
+        "Renban",
+        "Arrow"
+      ],
+      "search_completed": true,
+      "hit_cap": false,
+      "unique_solution": true,
+      "solutions_found": 1,
+      "expected_solutions": null,
+      "guesses": 134,
+      "solve_ms": 10.2,
+      "iss_size": 406,
+      "iss_url_length": 439,
+      "script_size": 1938
+    },
+    {
+      "puzzle_id": "27g77BTnlUQ",
+      "puzzle_title": "Diamondback",
+      "video_title": "IcyFruit Is Back! The World's Hardest Sudoku Setter?",
+      "author": "IcyFruit",
+      "sources": [
+        "https://sudokupad.app/tnsd7b86gv"
+      ],
+      "date": "2026-08-30",
+      "status": "validated",
+      "constraint_types": [
+        "NFA: diamondSight",
+        "Pair: small diamond"
+      ],
+      "search_completed": true,
+      "hit_cap": false,
+      "unique_solution": true,
+      "solutions_found": 1,
+      "expected_solutions": null,
+      "guesses": 3284,
+      "solve_ms": 512.0,
+      "iss_size": 2158,
+      "iss_url_length": 2211,
+      "script_size": 4059
+    },
+    {
+      "puzzle_id": "JY1RtCqV8cA",
+      "puzzle_title": "Karina",
+      "video_title": "Sudoku from the Heart!",
+      "author": "Balshoj",
+      "sources": [
+        "https://sudokupad.app/hvqwgq1bqo"
+      ],
+      "date": "2026-08-29",
+      "status": "validated",
+      "constraint_types": [
+        "Whisper",
+        "X",
+        "Thermo"
+      ],
+      "search_completed": true,
+      "hit_cap": false,
+      "unique_solution": true,
+      "solutions_found": 1,
+      "expected_solutions": null,
+      "guesses": 2147,
+      "solve_ms": 52.2,
+      "iss_size": 436,
+      "iss_url_length": 473,
+      "script_size": 2092
+    },
+    {
+      "puzzle_id": "3ive_crmxOQ",
+      "puzzle_title": ".357 Magnum",
+      "video_title": "What A Brilliant & Astonishing Sudoku Puzzle!",
+      "author": "Eric Rathbun",
+      "sources": [
+        "https://sudokupad.app/r9hx4s0yib"
+      ],
+      "date": "2026-08-29",
+      "status": "validated",
+      "constraint_types": [
+        "Cage",
+        "LittleKiller",
+        "Diagonal",
+        "Palindrome",
+        "WhiteDot",
+        "BlackDot",
+        "Given"
+      ],
+      "search_completed": true,
+      "hit_cap": false,
+      "unique_solution": true,
+      "solutions_found": 1,
+      "expected_solutions": null,
+      "guesses": 4763,
+      "solve_ms": 81.3,
+      "iss_size": 399,
+      "iss_url_length": 434,
+      "script_size": 1871
+    },
+    {
+      "puzzle_id": "ZM-1fQXRgaQ",
+      "puzzle_title": "Pointers and Pulsars",
+      "video_title": "What's the Point of a Pulsar?",
+      "author": "David Sadler",
+      "sources": [
+        "https://sudokupad.app/2a25cs6i6d"
+      ],
+      "date": "2026-08-28",
+      "status": "validated",
+      "constraint_types": [
+        "Sum",
+        "SameValues",
+        "NFA: pulsar R3C5",
+        "NFA: pulsar R5C3",
+        "NFA: pulsar R5C7",
+        "NFA: pulsar R7C5",
+        "Given"
+      ],
+      "search_completed": true,
+      "hit_cap": false,
+      "unique_solution": true,
+      "solutions_found": 1,
+      "expected_solutions": null,
+      "guesses": 114,
+      "solve_ms": 10.0,
+      "iss_size": 729,
+      "iss_url_length": 799,
+      "script_size": 3109
+    },
     {
       "puzzle_id": "U7oPU_hZUeY",
       "puzzle_title": "Feeding Friendsy",
