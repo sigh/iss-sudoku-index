@@ -3,220 +3,507 @@
 // Video: https://www.youtube.com/watch?v=60hq7eiq6TQ
 // Source: https://sudokupad.app/blobz/the-arkenstone
 
-// Normal sudoku. Every cell is shaded (a "wall") or unshaded; the unshaded
-// cells are the tunnels, the lair and the passage. Encoded here:
-//   - the lair is a 2x2 block inside box 5 containing the Arkenstone R5C5,
-//     and is unshaded;
-//   - no 2x2 block other than the lair is wholly shaded or wholly unshaded;
-//   - no 2x2 block is a checkerboard, i.e. the unshaded region never touches
-//     itself only diagonally;
-//   - the unshaded cells form one orthogonally connected region;
-//   - every group of orthogonally connected wall cells contains a cell on the
-//     grid's edge;
-//   - every caged cell is unshaded, and its digit plus the printed modifier
-//     equals the number of unshaded cells it sees orthogonally, counting
-//     itself, with walls blocking sight.
-//
-// Omitted: each needs the unshaded cells split into tunnel, lair and passage,
-// and the last two also need an order along a route the solver discovers.
-//   - orthogonally adjacent tunnel digits (including dead ends) differ by at
-//     least 5;
-//   - the route from R9C1 to the lair, ignoring dead ends, is 26 cells;
-//   - the passage is a non-branching line from the side of the lair opposite
-//     the tunnels to R5C9, every three consecutive digits hold one of {1,4,7},
-//     one of {2,5,8} and one of {3,6,9}, and its digits sum to 45.
+// Full encoding of The Arkenstone:
+// - Normal 9x9 Sudoku (values 1-9 on the board; Shape uses 0-9 so masked
+//   passage values can use 0 as the off-passage sentinel).
+// - Cell partition on an 11x11 Var overlay VS (1-cell outer border ring pinned
+//   to WALL so ConnectedValues on WALL forces every wall component to reach
+//   the grid's edge):
+//     1 = WALL (shaded)
+//     2 = PATH (Whispering Tunnel cell on the 26-cell path from R9C1 to lair)
+//     3 = DEADEND (Whispering Tunnel deadend cell off the main path)
+//     4 = LAIR (Dragon Snyder's 2x2 Lair in box 5 containing R5C5)
+//     5 = PASSAGE (unbranching Modular Passage from opposite side of lair to R5C9)
+// - No 2x2 fully shaded, no 2x2 fully unshaded except the Lair, no 2x2
+//   checkerboard (unshaded does not touch itself diagonally).
+// - Whispering Tunnels (PATH + DEADEND): connected, starts at R9C1, adjacent
+//   tunnel cells differ by >= 5, simple path from R9C1 to lair has 26 cells.
+// - Modular Passage (PASSAGE): connected unbranching path starting on the
+//   opposite side of the lair from the tunnel entry and ending at R5C9; every
+//   consecutive triple has one digit from each of {1,4,7}, {2,5,8}, {3,6,9};
+//   total sum of digits along the passage is 45.
+// - 17 single-cell cages: each is tunnel or passage; its digit plus modifier
+//   equals the number of unshaded cells seen orthogonally (including itself),
+//   blocked by walls.
 
 const WALL = 1;
-const OPEN = 2;
+const PATH = 2;
+const DEADEND = 3;
+const LAIR = 4;
+const PASSAGE = 5;
 
-const graph = cellGraph('9x9');
-const geometry = graph.gridGeometry();
-const shade = graph.makeOverlay('VS');
-const gridCells = graph.cells();
+const shape = new Shape('9x9', '0-9');
+const graph = cellGraph(shape);
+const ringGraph = cellGraph(11, 11);
+const state = ringGraph.makeOverlay('VS');
+const stateVar = state.toVar('state');
+const masked = graph.makeOverlay('VM');
 
-const shadeDomain = shade.makeReplicate(
-  new Given(shade.cells()[0], WALL, OPEN));
+const vsAt = cell => {
+  const { row, col } = parseCellId(cell);
+  return stateVar.cell(row + 1, col + 1);
+};
 
-// Cage cells and their modifiers, transcribed from the 17 single-cell cages,
-// each printed with a signed modifier in its corner.
+// 17 single-cell cages from the drawn puzzle (cell and additive sight modifier).
 const cages = [
-  ['R2C1', 0], ['R4C1', +1], ['R6C1', 0], ['R9C1', 0],
-  ['R6C2', 0], ['R7C3', +1], ['R2C4', +2], ['R9C4', 0],
-  ['R7C4', -3], ['R1C6', -2], ['R3C6', 0], ['R8C6', -1],
-  ['R3C7', 0], ['R2C8', +2], ['R6C8', +2], ['R8C8', +2],
+  ['R4C1', 1],
+  ['R2C4', 2],
+  ['R1C6', -2],
+  ['R2C8', 2],
+  ['R8C6', -1],
+  ['R8C8', 2],
+  ['R6C8', 2],
+  ['R2C1', 0],
+  ['R6C1', 0],
+  ['R6C2', 0],
+  ['R9C1', 0],
+  ['R9C4', 0],
+  ['R3C6', 0],
+  ['R3C7', 0],
+  ['R7C3', 1],
   ['R5C9', -1],
+  ['R7C4', -3],
 ];
+const box5VsSet = new Set(graph.box(5).map(vsAt));
 
-// "All caged cells are either tunnel or passage", i.e. unshaded. No cage lies
-// in box 5, so no caged cell can be a lair cell either.
-const cagesUnshaded = cages.map(([cell]) => new Given(shade.at(cell), OPEN));
+// Outer border ring of the 11x11 VS overlay, pinned to WALL.
+const ringBorderCells = ringGraph.cells().filter(cell => {
+  const { row, col } = parseCellId(cell);
+  return row === 1 || row === 11 || col === 1 || col === 11;
+});
 
-// The three coloured cells are all unshaded already: the yellow Arkenstone
-// R5C5 through the lair disjunction below, and the pink entrance R9C1 and the
-// green door R5C9 through their own cages.
-
-// The tunnels are one orthogonally connected region reaching the lair, and the
-// passage runs from the lair to R5C9, so tunnels + lair + passage -- which the
-// rules give as the whole of the unshaded set -- is one orthogonal region.
-const unshadedConnected = new ConnectedValues('VS', OPEN);
-
-// One counting machine for both line rules below. The first symbol is the
-// count Var, read as `target` = its value - 1; the rest are the shade cells of
-// one row, column or border line, and `count` tallies orthogonally adjacent
-// pairs that are both `match`. Counting past the target can only fail, so that
-// branch is dropped.
-function pairCountMachine(match) {
-  return NFA.encodeSpec({
-    startState: { target: null },
-    transition: ({ target, prev, count }, value) => {
-      if (target === null) return { target: value - 1, prev: null, count: 0 };
-      const next = count + (prev === match && value === match ? 1 : 0);
-      return next > target ? undefined : { target, prev: value, count: next };
-    },
-    accept: ({ target, count }) => target !== null && count === target,
-  }, geometry.numValues);
-}
-const openPairMachine = pairCountMachine(OPEN);
-const wallPairMachine = pairCountMachine(WALL);
-
-// Wall groups reach the grid's edge. A wall group with no edge cell is exactly
-// a hole in the unshaded region, so the rule is "the unshaded region has no
-// holes". Take the unshaded cells as closed unit squares: their union has
-// Euler characteristic V - E + F = (components - holes), where F is the count
-// of unshaded cells, E = 4F - D counts their edges with D the orthogonally
-// adjacent unshaded pairs, and V = 100 - W counts the lattice points touching
-// an unshaded cell, W counting the 2x2 lattice windows with no unshaded cell.
-// No checkerboards means unshaded cells that touch only diagonally do not
-// exist, so that union's components are the orthogonal ones ConnectedValues
-// pins to 1, and requiring the characteristic to be 1 leaves no holes.
-// No 2x2 block is wholly shaded, so only the 36 border windows can be counted
-// by W: the 32 adjacent shaded pairs along the four border lines, plus a
-// shaded corner cell each.
-const openPairsPerRow = new Var('R', 'unshaded pairs per row', 9);
-const openPairsPerColumn = new Var('C', 'unshaded pairs per column', 9);
-const borderWallPairs = new Var('B', 'shaded pairs along each border line', 4);
-const borderLines = [graph.row(1), graph.row(9), graph.column(1), graph.column(9)];
-const corners = ['R1C1', 'R1C9', 'R9C1', 'R9C9'];
-
-const pairCounts = [
-  ...graph.rows().map((cells, i) => new NFA(
-    openPairMachine, 'unshaded-pairs',
-    openPairsPerRow.cell(i + 1), ...shade.at(cells))),
-  ...graph.columns().map((cells, i) => new NFA(
-    openPairMachine, 'unshaded-pairs',
-    openPairsPerColumn.cell(i + 1), ...shade.at(cells))),
-  ...borderLines.map((cells, i) => new NFA(
-    wallPairMachine, 'shaded-border-pairs',
-    borderWallPairs.cell(i + 1), ...shade.at(cells))),
-];
-
-// V - E + F = 1, rearranged over the count Vars (each one more than its count)
-// and the shade cells (WALL = 1, OPEN = 2), with the four corner cells taking
-// -3 + 1 for their extra appearance in W.
-const noEnclosedWalls = new Sum(
-  -320,
-  ...openPairsPerRow.cells(),
-  ...openPairsPerColumn.cells(),
-  ...borderWallPairs.cells().map(cell => [cell, -1]),
-  ...shade.cells().map(cell => [
-    cell, corners.includes(shade.gridAt(cell)) ? -2 : -3]),
+// Domain restrictions for the 9x9 board (1-9) and the 11x11 VS layer (1-5).
+const boardDomains = graph.makeReplicate(
+  new Given('R1C1', 1, 2, 3, 4, 5, 6, 7, 8, 9),
 );
 
-// Both 2x2 machines read the block's four shade cells in row-major order and
-// then absorb nothing further; `pending` collects them, `done` marks a block
-// that has passed.
-const noCheckerboardMachine = NFA.encodeSpec({
-  startState: { pending: [] },
-  transition: ({ pending, done }, value) => {
-    if (done === true) return { done: true };
-    const next = [...pending, value];
-    if (next.length < 4) return { pending: next };
-    const [tl, tr, bl, br] = next;
-    // A checkerboard has both diagonal pairs matching and the two differing.
-    return (tl === br && tr === bl && tl !== tr) ? undefined : { done: true };
+const vsBaseDomain = state.makeReplicate(
+  new Given(stateVar.cell(1, 1), WALL, PATH, DEADEND, LAIR, PASSAGE),
+);
+
+const ringBorderWall = state.makeReplicate(
+  new Given(stateVar.cell(1, 1), WALL),
+  state.at(ringBorderCells),
+);
+
+const vsPinned = [
+  new Given(vsAt('R5C5'), LAIR),
+  new Given(vsAt('R9C1'), PATH),
+  new Given(vsAt('R5C9'), PASSAGE),
+];
+
+// All caged cells are tunnel or passage; LAIR can only appear in box 5.
+const vsNarrowing = [
+  state.makeReplicate(
+    new Given(stateVar.cell(1, 1), PATH, DEADEND, PASSAGE),
+    cages.map(([cell]) => vsAt(cell)),
+  ),
+  state.makeReplicate(
+    new Given(stateVar.cell(1, 1), WALL, PATH, DEADEND, PASSAGE),
+    state.cells().filter(vs => !box5VsSet.has(vs)),
+  ),
+];
+
+// Global connectivity on VS:
+// - WALL (+ border ring): every wall component touches the grid's edge.
+// - [PATH, DEADEND]: Whispering Tunnels form one connected region.
+// - PATH (size 26): main tunnel path from R9C1 to lair is 26 cells.
+// - PASSAGE: Modular Passage forms one connected region.
+const connectivity = [
+  new ConnectedValues('VS', WALL),
+  new ConnectedValues('VS', [PATH, DEADEND]),
+  new ConnectedValues('VS', PATH, 26),
+  new ConnectedValues('VS', PASSAGE),
+];
+
+// 2x2 shading rules over [NW, NE, SW, SE] on VS:
+// Reject all-WALL, all-unshaded (unless all 4 are LAIR), and checkerboards.
+// State tracks { len: 0..4, wMask: 4-bit WALL pattern, allLair: boolean }.
+const block2x2Spec = NFA.encodeSpec({
+  startState: { len: 0, wMask: 0, allLair: true },
+  transition: ({ len, wMask, allLair }, v) => {
+    if (len >= 4 || v < WALL || v > PASSAGE) return undefined;
+    const isWall = v === WALL ? 1 : 0;
+    return {
+      len: len + 1,
+      wMask: (wMask << 1) | isWall,
+      allLair: allLair && v === LAIR,
+    };
   },
-  accept: ({ done }) => done === true,
-}, geometry.numValues);
-
-const noMonochromeMachine = NFA.encodeSpec({
-  startState: { pending: [] },
-  transition: ({ pending, done }, value) => {
-    if (done === true) return { done: true };
-    const next = [...pending, value];
-    if (next.length < 4) return { pending: next };
-    return next.every(v => v === next[0]) ? undefined : { done: true };
+  accept: ({ len, wMask, allLair }) => {
+    if (len !== 4) return false;
+    if (wMask === 0b1111) return false;
+    if (wMask === 0b0000 && !allLair) return false;
+    if (wMask === 0b1001 || wMask === 0b0110) return false;
+    return true;
   },
-  accept: ({ done }) => done === true,
-}, geometry.numValues);
+}, shape);
 
-const blockCells = origin => shade.at(graph.block(origin, 2, 2));
-const blockOrigins = gridCells.filter(cell => graph.block(cell, 2, 2));
-
-// The lair is a 2x2 block of box 5 holding R5C5: these are its four possible
-// top-left corners. Nothing drawn distinguishes them, so they stay a disjunction.
-const lairOrigins = ['R4C4', 'R4C5', 'R5C4', 'R5C5'];
-
-const noCheckerboard = shade.makeReplicate(
-  new NFA(noCheckerboardMachine, 'no-checkerboard', ...blockCells(gridCells[0])),
-  shade.at(blockOrigins));
-
-// The lair is the one 2x2 block allowed to be monochrome, so the four candidate
-// blocks are held back and dealt with inside the disjunction below.
-const noMonochrome = shade.makeReplicate(
-  new NFA(noMonochromeMachine, 'no-monochrome', ...blockCells(gridCells[0])),
-  shade.at(blockOrigins.filter(cell => !lairOrigins.includes(cell))));
-
-const lair = new Or(lairOrigins.map(origin => new And([
-  ...blockCells(origin).map(cell => new Given(cell, OPEN)),
-  ...lairOrigins.filter(other => other !== origin).map(
-    other => new NFA(noMonochromeMachine, 'no-monochrome', ...blockCells(other))),
-])));
-
-// Sight count for one cage. The machine reads the cage's digit as its first
-// segment, then one segment per ray of shade cells leading away from the cage.
-// `blocked` resets at each SEGMENT_BREAK and latches on the ray's first wall,
-// so `count` accumulates the unshaded cells seen along the rays; the cage cell
-// itself is the "+ 1" folded into the target below. Counting past the target
-// can only fail, so that branch is dropped rather than tracked.
-function sightMachine(modifier) {
-  return NFA.encodeSpec({
-    startState: { target: null, count: 0, blocked: false },
-    transition: ({ target, count, blocked }, value) => {
-      if (value === SEGMENT_BREAK) return { target, count, blocked: false };
-      if (target === null) return { target: value + modifier - 1, count: 0, blocked: false };
-      if (blocked || value === WALL) return { target, count, blocked: true };
-      const next = count + 1;
-      return next > target ? undefined : { target, count: next, blocked: false };
-    },
-    accept: ({ target, count }) => target !== null && count === target,
-  }, geometry.numValues, { multiSegment: true });
+const block2x2Targets = [];
+for (let r = 1; r <= 8; r++) {
+  for (let c = 1; c <= 8; c++) {
+    block2x2Targets.push(stateVar.cell(r + 1, c + 1));
+  }
 }
+const shading2x2 = state.makeReplicate(
+  new NFA(
+    block2x2Spec,
+    'shade2x2',
+    stateVar.cell(1, 1),
+    stateVar.cell(1, 2),
+    stateVar.cell(2, 1),
+    stateVar.cell(2, 2),
+  ),
+  block2x2Targets,
+);
 
-const sightMachines = new Map(
-  [...new Set(cages.map(([, modifier]) => modifier))].map(
-    modifier => [modifier, sightMachine(modifier)]));
+// Interior orthogonal edge compatibility on VS:
+// Tunnels (PATH/DEADEND) and PASSAGE connect only through the Lair; DEADEND
+// never touches LAIR (the single tunnel-to-lair step ends PATH).
+const vsEdgeKey = Pair.fnToKey((a, b) => {
+  if (a < WALL || a > PASSAGE || b < WALL || b > PASSAGE) return false;
+  const tunnelA = a === PATH || a === DEADEND;
+  const tunnelB = b === PATH || b === DEADEND;
+  if ((tunnelA && b === PASSAGE) || (tunnelB && a === PASSAGE)) return false;
+  if ((a === DEADEND && b === LAIR) || (b === DEADEND && a === LAIR)) return false;
+  return true;
+}, shape);
 
-const sightCounts = cages.map(([cell, modifier]) => {
-  const rays = [[-1, 0], [1, 0], [0, -1], [0, 1]]
-    .map(([dRow, dCol]) => shade.at(graph.ray(cell, dRow, dCol).slice(1)))
-    .filter(ray => ray.length > 0);
-  return new NFA(
-    sightMachines.get(modifier), 'sight-count', [cell], ...rays);
+const horizTargets = [];
+const vertTargets = [];
+for (let r = 1; r <= 9; r++) {
+  for (let c = 1; c <= 9; c++) {
+    const vs = stateVar.cell(r + 1, c + 1);
+    if (c < 9) horizTargets.push(vs);
+    if (r < 9) vertTargets.push(vs);
+  }
+}
+const vsEdgeCompat = [
+  state.makeReplicate(
+    new Pair(vsEdgeKey, 'vsEdgeH', stateVar.cell(1, 1), stateVar.cell(1, 2)),
+    horizTargets,
+  ),
+  state.makeReplicate(
+    new Pair(vsEdgeKey, 'vsEdgeV', stateVar.cell(1, 1), stateVar.cell(2, 1)),
+    vertTargets,
+  ),
+];
+
+// Lair placement (4 possible 2x2 blocks in box 5 containing R5C5) and
+// opposite-side entry/exit rule.
+// Border scan reads [N0, N1, S0, S1, W0, W1, E0, E1] (side = floor(pos / 2)):
+// exactly one PATH, one PASSAGE on the opposite side (side ^ 1), six WALLs.
+const lairBorderSpec = NFA.encodeSpec({
+  startState: { pos: 0, pathSide: null, passSide: null },
+  transition: ({ pos, pathSide, passSide }, v) => {
+    if (pos >= 8) return undefined;
+    const side = pos >> 1;
+    if (v === WALL) return { pos: pos + 1, pathSide, passSide };
+    if (v === PATH) {
+      if (pathSide !== null) return undefined;
+      return { pos: pos + 1, pathSide: side, passSide };
+    }
+    if (v === PASSAGE) {
+      if (passSide !== null) return undefined;
+      return { pos: pos + 1, pathSide, passSide: side };
+    }
+    return undefined;
+  },
+  accept: ({ pos, pathSide, passSide }) => (
+    pos === 8 && pathSide !== null && passSide !== null && (pathSide ^ 1) === passSide
+  ),
+}, shape);
+
+const lairOrigins = [[4, 4], [4, 5], [5, 4], [5, 5]];
+const lairPlacement = new Or(lairOrigins.map(([r0, c0]) => {
+  const lairCells = [
+    makeCellId(r0, c0),
+    makeCellId(r0, c0 + 1),
+    makeCellId(r0 + 1, c0),
+    makeCellId(r0 + 1, c0 + 1),
+  ];
+  const lairSet = new Set(lairCells);
+  const nonLairBox5 = graph.box(5).filter(cell => !lairSet.has(cell));
+  const borderCells = [
+    // North, South, West, East (pairs aligned with side ^ 1 opposite)
+    makeCellId(r0 - 1, c0),
+    makeCellId(r0 - 1, c0 + 1),
+    makeCellId(r0 + 2, c0),
+    makeCellId(r0 + 2, c0 + 1),
+    makeCellId(r0, c0 - 1),
+    makeCellId(r0 + 1, c0 - 1),
+    makeCellId(r0, c0 + 2),
+    makeCellId(r0 + 1, c0 + 2),
+  ];
+  return new And([
+    ...lairCells.map(cell => new Given(vsAt(cell), LAIR)),
+    ...nonLairBox5.map(cell => new Given(vsAt(cell), WALL, PATH, DEADEND, PASSAGE)),
+    new NFA(lairBorderSpec, 'lairBorder', ...borderCells.map(vsAt)),
+  ]);
+}));
+
+// Simple-path degree rules for PATH (start at R9C1, ends adjacent to LAIR):
+// R9C1 has 1 PATH neighbor; every other PATH cell has 2 neighbors in {PATH, LAIR}.
+const onePathNbrKey = Pair.fnToKey(
+  (a, b) => (a === PATH) !== (b === PATH),
+  shape,
+);
+
+// Reads [center, up, down, left, right] on VS (border ring is WALL, so all
+// 9x9 cells use the same 5-cell template shifted from origin (2,2)).
+const pathDegreeSpec = NFA.encodeSpec({
+  startState: { phase: 'CENTER' },
+  transition: (st, v) => {
+    if (v < WALL || v > PASSAGE) return undefined;
+    if (st.phase === 'CENTER') {
+      return v === PATH ? { phase: 'COUNT', count: 0 } : { phase: 'SKIP' };
+    }
+    if (st.phase === 'SKIP') return st;
+    if (v === PATH || v === LAIR) {
+      return st.count < 2 ? { phase: 'COUNT', count: st.count + 1 } : undefined;
+    }
+    return st;
+  },
+  accept: st => st.phase === 'SKIP' || (st.phase === 'COUNT' && st.count === 2),
+}, shape);
+
+const pathDegOrigin = stateVar.cell(2, 2);
+const pathDegreeTargets = graph.cells()
+  .filter(cell => cell !== 'R9C1')
+  .map(vsAt);
+
+const pathDegree = [
+  new Pair(onePathNbrKey, 'tunnelStartDeg', vsAt('R8C1'), vsAt('R9C2')),
+  new Replicate(
+    [
+      new NFA(
+        pathDegreeSpec,
+        'pathDeg',
+        stateVar.cell(2, 2),
+        stateVar.cell(1, 2),
+        stateVar.cell(3, 2),
+        stateVar.cell(2, 1),
+        stateVar.cell(2, 3),
+      ),
+    ],
+    Replicate.encodeTargetCells(pathDegreeTargets, pathDegOrigin, state),
+    pathDegOrigin,
+  ),
+];
+
+// Whispering Tunnels digit rule: adjacent tunnel cells (PATH or DEADEND) differ
+// by at least 5. Scans [vs(a), vs(b), digit(a), digit(b)].
+const whisperEdgeSpec = NFA.encodeSpec({
+  startState: { phase: 'VS_A' },
+  transition: (st, v) => {
+    if (st.phase === 'VS_A') {
+      if (v < WALL || v > PASSAGE) return undefined;
+      return { phase: 'VS_B', tA: v === PATH || v === DEADEND };
+    }
+    if (st.phase === 'VS_B') {
+      if (v < WALL || v > PASSAGE) return undefined;
+      return st.tA && (v === PATH || v === DEADEND)
+        ? { phase: 'DIG_A' }
+        : { phase: 'SKIP' };
+    }
+    if (st.phase === 'SKIP') return st;
+    if (st.phase === 'DIG_A') {
+      return v >= 1 ? { phase: 'DIG_B', dA: v } : undefined;
+    }
+    if (st.phase === 'DIG_B') {
+      return v >= 1 && Math.abs(v - st.dA) >= 5 ? { phase: 'DONE' } : undefined;
+    }
+    return undefined;
+  },
+  accept: st => st.phase === 'SKIP' || st.phase === 'DONE',
+}, shape);
+
+const interiorEdges = [];
+for (const a of graph.cells()) {
+  const right = graph.step(a, 0, 1);
+  if (right) interiorEdges.push([a, right]);
+  const down = graph.step(a, 1, 0);
+  if (down) interiorEdges.push([a, down]);
+}
+const whisperEdges = interiorEdges.map(
+  ([a, b]) => new NFA(whisperEdgeSpec, 'whisperEdge', vsAt(a), vsAt(b), a, b),
+);
+
+// Modular Passage degree + Modular(3) rule:
+// Because PASSAGE is a simple path that never touches itself orthogonally, every
+// consecutive triple along the passage is an interior PASSAGE cell together with
+// its two PASSAGE neighbors.
+// R5C9 has 1 PASSAGE neighbor; for each cell != R5C9, scan
+// [vs(c), digit(c), vs(n1), digit(n1), ...]:
+// - if vs(c) != PASSAGE, accept;
+// - if interior (lair=0), require pass=2 and mod-3 residue bitmask === 7;
+// - if adjacent to LAIR (lair=1), require pass=1 and distinct mod-3 residues.
+const onePassageNbrSpec = NFA.encodeSpec({
+  startState: { count: 0 },
+  transition: ({ count }, v) => {
+    if (v < WALL || v > PASSAGE) return undefined;
+    if (v === PASSAGE) {
+      return count < 1 ? { count: count + 1 } : undefined;
+    }
+    return { count };
+  },
+  accept: ({ count }) => count === 1,
+}, shape);
+
+const passageModSpec = NFA.encodeSpec({
+  startState: { phase: 'START' },
+  transition: (st, v) => {
+    if (st.phase === 'START') {
+      if (v < WALL || v > PASSAGE) return undefined;
+      return v === PASSAGE ? { phase: 'CENTER_DIGIT' } : { phase: 'SKIP' };
+    }
+    if (st.phase === 'SKIP') return st;
+    if (st.phase === 'CENTER_DIGIT') {
+      if (v < 1) return undefined;
+      return { phase: 'NBR_STATE', mask: 1 << (v % 3), lair: 0, pass: 0 };
+    }
+    if (st.phase === 'NBR_STATE') {
+      if (v < WALL || v > PASSAGE) return undefined;
+      if (v === PASSAGE) {
+        if (st.pass >= 2) return undefined;
+        return { phase: 'NBR_PASS_DIGIT', mask: st.mask, lair: st.lair, pass: st.pass + 1 };
+      }
+      if (v === LAIR) {
+        if (st.lair >= 1) return undefined;
+        return { phase: 'NBR_SKIP_DIGIT', mask: st.mask, lair: 1, pass: st.pass };
+      }
+      return { phase: 'NBR_SKIP_DIGIT', mask: st.mask, lair: st.lair, pass: st.pass };
+    }
+    if (st.phase === 'NBR_PASS_DIGIT') {
+      if (v < 1) return undefined;
+      const bit = 1 << (v % 3);
+      if ((st.mask & bit) !== 0) return undefined;
+      return { phase: 'NBR_STATE', mask: st.mask | bit, lair: st.lair, pass: st.pass };
+    }
+    if (st.phase === 'NBR_SKIP_DIGIT') {
+      if (v < 1) return undefined;
+      return { phase: 'NBR_STATE', mask: st.mask, lair: st.lair, pass: st.pass };
+    }
+    return undefined;
+  },
+  accept: st => (
+    st.phase === 'SKIP'
+    || (st.phase === 'NBR_STATE' && (
+      (st.lair === 0 && st.pass === 2 && st.mask === 7)
+      || (st.lair === 1 && st.pass === 1)
+    ))
+  ),
+}, shape);
+
+const passageRules = [
+  new NFA(
+    onePassageNbrSpec,
+    'passageEndDeg',
+    vsAt('R4C9'),
+    vsAt('R6C9'),
+    vsAt('R5C8'),
+  ),
+  ...graph.cells()
+    .filter(cell => cell !== 'R5C9')
+    .map(cell => new NFA(
+      passageModSpec,
+      'passageMod',
+      vsAt(cell),
+      cell,
+      ...graph.neighbours(cell).flatMap(n => [vsAt(n), n]),
+    )),
+];
+
+// Modular Passage sum = 45 via masked digit overlay VM:
+// VM(c) = digit(c) if VS(c) === PASSAGE, else 0.
+const maskCopySpec = NFA.encodeSpec({
+  startState: { phase: 'STATE' },
+  transition: (st, v) => {
+    if (st.phase === 'STATE') {
+      if (v < WALL || v > PASSAGE) return undefined;
+      return v === PASSAGE ? { phase: 'COPY' } : { phase: 'ZERO_SKIP' };
+    }
+    if (st.phase === 'COPY') {
+      return v >= 1 ? { phase: 'MATCH', d: v } : undefined;
+    }
+    if (st.phase === 'MATCH') {
+      return v === st.d ? { phase: 'DONE' } : undefined;
+    }
+    if (st.phase === 'ZERO_SKIP') {
+      return v >= 1 ? { phase: 'EXPECT_ZERO' } : undefined;
+    }
+    if (st.phase === 'EXPECT_ZERO') {
+      return v === 0 ? { phase: 'DONE' } : undefined;
+    }
+    return undefined;
+  },
+  accept: st => st.phase === 'DONE',
+}, shape);
+
+const passageSum = [
+  ...graph.cells().map(
+    cell => new NFA(maskCopySpec, 'passageMask', vsAt(cell), cell, masked.at(cell)),
+  ),
+  new Sum(45, ...masked.cells()),
+];
+
+// Sightline cages: multi-segment NFA per cage over [cageCell] followed by each
+// non-empty orthogonal ray of VS cells outward from cageCell.
+// State tracks { target: digit + mod, count: visible unshaded cells (incl. self),
+// blocked: whether WALL has been hit on the current ray }.
+const sightSpecByMod = new Map();
+const getSightSpec = mod => {
+  if (!sightSpecByMod.has(mod)) {
+    sightSpecByMod.set(mod, NFA.encodeSpec({
+      startState: { target: null, count: 1, blocked: false },
+      transition: (st, v) => {
+        if (v === SEGMENT_BREAK) {
+          if (st.target === null) return undefined;
+          return { target: st.target, count: st.count, blocked: false };
+        }
+        if (st.target === null) {
+          if (v < 1) return undefined;
+          const target = v + mod;
+          if (target < 1) return undefined;
+          return { target, count: 1, blocked: false };
+        }
+        if (v < WALL || v > PASSAGE) return undefined;
+        if (st.blocked) return st;
+        if (v === WALL) return { target: st.target, count: st.count, blocked: true };
+        if (st.count >= st.target) return undefined;
+        return { target: st.target, count: st.count + 1, blocked: false };
+      },
+      accept: st => st.target !== null && st.count === st.target,
+    }, shape, { multiSegment: true }));
+  }
+  return sightSpecByMod.get(mod);
+};
+
+const dirs = [[-1, 0], [1, 0], [0, -1], [0, 1]];
+const sightCages = cages.map(([cell, mod]) => {
+  const rays = dirs
+    .map(([dr, dc]) => graph.ray(cell, dr, dc).slice(1))
+    .filter(ray => ray.length > 0)
+    .map(ray => ray.map(vsAt));
+  return new NFA(getSightSpec(mod), `sight_${cell}`, [cell], ...rays);
 });
 
 return [
-  new Shape('9x9'),
-  shade.toVar('wall shading'),
-  shadeDomain,
-  openPairsPerRow,
-  openPairsPerColumn,
-  borderWallPairs,
-  unshadedConnected,
-  ...pairCounts,
-  noEnclosedWalls,
-  ...cagesUnshaded,
-  noCheckerboard,
-  noMonochrome,
-  lair,
-  ...sightCounts,
+  shape,
+  stateVar,
+  masked.toVar('masked'),
+  boardDomains,
+  vsBaseDomain,
+  ringBorderWall,
+  ...vsPinned,
+  ...vsNarrowing,
+  ...connectivity,
+  shading2x2,
+  ...vsEdgeCompat,
+  lairPlacement,
+  ...pathDegree,
+  ...whisperEdges,
+  ...passageRules,
+  ...passageSum,
+  ...sightCages,
 ];

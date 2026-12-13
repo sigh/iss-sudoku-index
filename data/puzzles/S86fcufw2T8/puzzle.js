@@ -3,251 +3,582 @@
 // Video: https://www.youtube.com/watch?v=S86fcufw2T8
 // Source: https://sudokupad.app/l01qpi8oc3
 
-// Rules
-// -----
-// Chaos construction: divide the grid into 9 orthogonally connected rooms;
-// 1-9 once each in every row, column and room.
-//
-// A path travels orthogonally through the mansion and does not revisit cells.
-// It starts at the entry R8C9 and ends at the ghost in the attic R3C9. It may
-// pass through a room wall only where a door (brown line) is drawn, and doors
-// are always on walls, never in the middle of a room.
-//
-// Ghost digits are all different. A ghost digit counts the cells of its own
-// room seen horizontally and vertically, including itself; walls block vision.
-// The path visits all the ghosts.
-//
-// Hot and cold path: the digits fall as you step toward the ghost of the room
-// you are in and rise as you step away, taken afresh each time you enter a
-// room, and a ghost holds the lowest path digit in its room. Rooms with no
-// ghost take no readings.
-//
-// Secret passages: entering one exits from a different passage holding the
-// same digit, and each passage shares its digit with exactly one other.
-//
-// Digits either side of a bat are in a 1:3 ratio.
-//
-// Not encoded:
-//  - The rise/fall half of the hot and cold rule. It compares digits by their
-//    order along the path within a room, and neither the path's direction nor
-//    the rooms are known to the encoding. Only its room-wide consequence -- the
-//    ghost holds the lowest path digit of its room -- is encoded below.
-//  - Global path topology: the used edges plus the passage jumps must form one
-//    single walk from R8C9 to R3C9. The local degree rules below admit an extra
-//    disjoint cycle of path cells alongside that walk. Which two passages a jump
-//    joins is likewise not encoded; only the always-true consequence is (a
-//    passage is on the path exactly when its same-digit partner is).
+// Rules encoded (all stated rules, with the hot-and-cold path rule settled by
+// the archived video solve):
+// - Chaos construction: divide the 9x9 grid into 9 orthogonally connected
+//   9-cell rooms; digits 1-9 appear once each per row, column, and room.
+// - Orthogonal non-revisiting path from entry R8C9 to the attic ghost R3C9,
+//   visiting all 7 ghosts; the path may cross a room wall only at a door, and
+//   doors always lie on room walls.
+// - Ghost digits are all different; each ghost's digit counts the cells of its
+//   own room visible horizontally and vertically (including itself), blocked by
+//   walls.
+// - Hot and cold path (path-order monotonicity per the archived video solve):
+//   along any in-room path step in a room with a ghost, digits decrease before
+//   reaching the ghost and increase after leaving it (including on re-entry),
+//   and the ghost always holds the lowest path digit in its room. Ghostless
+//   rooms have no temperature restriction.
+// - Secret passages: the 6 hole cells pair into 3 distinct same-digit pairs;
+//   entering a passage orthogonally teleports immediately to its partner and
+//   exits orthogonally.
+// - Bats: digits separated by a bat are in a 1:3 ratio.
 
-const graph = cellGraph('9x9');
-const cc = graph.makeOverlay('CC');
-// One 0/1 Var per grid edge, split by direction: VR(RrCc) is the edge between
-// RrCc and RrC(c+1), VD(RrCc) the edge between RrCc and R(r+1)Cc. USED means
-// the path steps across that edge, so the path is carried by its steps rather
-// than by cell membership alone -- two path cells may sit side by side without
-// the path stepping between them, and the wall rule is about steps.
-const right = graph.makeOverlay('VR');
-const down = graph.makeOverlay('VD');
-// VM marks the cells the path visits.
-const member = graph.makeOverlay('VM');
-const UNUSED = 1, USED = 2;
-const OFFPATH = 1, ONPATH = 2;
+// Shape widened to 1-10 so base-9 path positions (1..9 x 1..9 = 81 states)
+// have value 10 as a clean sentinel for off-path cells and ghostless rooms.
+const shape = new Shape('9x9', 10);
+const graph = cellGraph(shape);
 
-// Drawn data, transcribed from the payload's overlays and underlays.
-// Ghosts: the 7 ghost-emoji overlays. The entry is the door-emoji overlay
-// outside R8C9's right border; the rules name R8C9 and R3C9 directly.
+const NONE = 1;
+const DIR_N = 2;
+const DIR_S = 3;
+const DIR_W = 4;
+const DIR_E = 5;
+const PORTAL = 6;
+const SENTINEL = 10;
+
+const PHASE_NONE = 1;
+const PHASE_BEFORE = 2;
+const PHASE_AFTER = 3;
+
+// Drawn features from the puzzle artwork:
+const START = 'R8C9'; // door icon on right border of R8C9
+const END = 'R3C9';   // attic ghost
+
+// 7 ghost overlays (ghost emoji)
 const GHOSTS = ['R1C5', 'R3C9', 'R4C1', 'R4C6', 'R5C9', 'R6C1', 'R9C9'];
-const START = 'R8C9';
-const END = 'R3C9';
-// Secret passages: the 6 hole-emoji underlays.
+const GHOST_SET = new Set(GHOSTS);
+
+// 6 secret-passage underlays (hole emoji)
 const PASSAGES = ['R1C8', 'R2C5', 'R5C4', 'R7C5', 'R7C9', 'R9C2'];
-// Bats: the 3 bat-emoji overlays, each centred on a cell border.
-const BATS = [['R7C7', 'R8C7'], ['R8C4', 'R8C5'], ['R5C5', 'R5C6']];
-// Doors: the 9 brown (#954b1a) rectangles, each centred on a cell border.
+const PASSAGE_SET = new Set(PASSAGES);
+
+// 9 brown door bars on cell borders
 const DOORS = [
-  ['R3C1', 'R3C2'], ['R5C1', 'R5C2'], ['R4C4', 'R4C5'], ['R6C7', 'R6C8'],
-  ['R7C4', 'R7C5'], ['R5C1', 'R6C1'], ['R2C4', 'R3C4'], ['R4C6', 'R5C6'],
+  ['R2C4', 'R3C4'],
+  ['R3C1', 'R3C2'],
+  ['R4C4', 'R4C5'],
+  ['R4C6', 'R5C6'],
+  ['R5C1', 'R5C2'],
+  ['R5C1', 'R6C1'],
+  ['R6C7', 'R6C8'],
+  ['R7C4', 'R7C5'],
   ['R8C7', 'R9C7'],
 ];
+const DOOR_KEYS = new Set(DOORS.map(([a, b]) => `${a}|${b}`));
 
-const edgeVar = (a, b) => {
-  const pa = parseCellId(a), pb = parseCellId(b);
-  if (pa.row === pb.row) return right.at(pa.col < pb.col ? a : b);
-  return down.at(pa.row < pb.row ? a : b);
-};
-const incidentEdges = (cell) => graph.neighbours(cell).map(n => edgeVar(cell, n));
-
-// Edge and membership Vars are 2-valued; the last column has no right-edge and
-// the last row no down-edge, so those slots are pinned UNUSED.
-const domainReplicate = (overlay, low, high) => {
-  const origin = overlay.at('R1C1');
-  return new Replicate(
-    [new Given(origin, low, high)],
-    Replicate.encodeTargetCells(
-      graph.cells().map(c => overlay.at(c)), origin, overlay),
-    origin);
-};
-const varDomains = [
-  domainReplicate(right, UNUSED, USED),
-  domainReplicate(down, UNUSED, USED),
-  domainReplicate(member, OFFPATH, ONPATH),
-  ...graph.column(9).map(c => new Given(right.at(c), UNUSED)),
-  ...graph.row(9).map(c => new Given(down.at(c), UNUSED)),
+// 3 bat overlays on cell borders (1:3 ratio)
+const BATS = [
+  ['R5C5', 'R5C6'],
+  ['R7C7', 'R8C7'],
+  ['R8C4', 'R8C5'],
 ];
 
-// Degree rule. Each cell reads its own VM flag and then its incident edge Vars:
-// a cell off the path uses none of them, a cell the path passes through uses
-// exactly two, and the two path ends use exactly one. A passage cell is the
-// other one-edge case: stepping onto it teleports you away, so on the grid the
-// path arrives at it or leaves from it but never both.
-const degreeSpec = (wantOnPath) => NFA.encodeSpec({
-  startState: 'flag',
-  transition: (state, value) => {
-    if (state === 'flag') {
-      if (value === OFFPATH) return { want: 0, count: 0 };
-      if (value === ONPATH) return { want: wantOnPath, count: 0 };
-      return undefined;
+// Overlays:
+// CC: ChaosConstruction room labels (1..9)
+// VI/VO: directed path incoming/outgoing edge code (1=none, 2..5=N/S/W/E, 6=portal)
+// VH/VL: base-9 path position 0..80 (1..9 x 1..9), or (10, 10) off-path
+// VD/VG/VW: room ghost's digit and (VH, VL) broadcast across its room, or 10 in ghostless rooms
+// VT: hot-and-cold phase (1=off-path/ghostless, 2=before room's ghost, 3=at/after room's ghost)
+// VP1..VP6: partner index (1..6) for each secret passage
+const cc = graph.makeOverlay('CC');
+const vi = graph.makeOverlay('VI');
+const vo = graph.makeOverlay('VO');
+const vh = graph.makeOverlay('VH');
+const vl = graph.makeOverlay('VL');
+const vd = graph.makeOverlay('VD');
+const vg = graph.makeOverlay('VG');
+const vw = graph.makeOverlay('VW');
+const vt = graph.makeOverlay('VT');
+
+const allCells = graph.cells();
+const nonDoorEdges = [];
+const allOrthEdges = [];
+for (const cell of allCells) {
+  const { row, col } = parseCellId(cell);
+  if (col < 9) {
+    const right = makeCellId(row, col + 1);
+    const edge = { u: cell, v: right, dFwd: DIR_E, dRev: DIR_W };
+    allOrthEdges.push(edge);
+    if (!DOOR_KEYS.has(`${cell}|${right}`)) nonDoorEdges.push(edge);
+  }
+  if (row < 9) {
+    const down = makeCellId(row + 1, col);
+    const edge = { u: cell, v: down, dFwd: DIR_S, dRev: DIR_N };
+    allOrthEdges.push(edge);
+    if (!DOOR_KEYS.has(`${cell}|${down}`)) nonDoorEdges.push(edge);
+  }
+}
+
+const legalOrthDirs = cell => {
+  const { row, col } = parseCellId(cell);
+  const dirs = [];
+  if (row > 1) dirs.push(DIR_N);
+  if (row < 9) dirs.push(DIR_S);
+  if (col > 1) dirs.push(DIR_W);
+  if (col < 9) dirs.push(DIR_E);
+  return dirs;
+};
+
+// Restrict playable grid digits back to 1..9 and VT to 1..3.
+const gridDigitsDomain = graph.makeReplicate(
+  [new Given('R1C1', 1, 2, 3, 4, 5, 6, 7, 8, 9)],
+  allCells,
+  'R1C1',
+);
+const vtCells = vt.cells();
+const vtDomain = vt.makeReplicate(
+  [new Given(vtCells[0], PHASE_NONE, PHASE_BEFORE, PHASE_AFTER)],
+  vtCells,
+  vtCells[0],
+);
+
+// Bats: 1:3 ratio.
+const batRatioKey = Pair.fnToKey((a, b) => a === 3 * b || b === 3 * a, shape);
+const batConstraints = BATS.map(([a, b]) => new Pair(batRatioKey, 'BatRatio', a, b));
+
+// Doors: always separate two different rooms.
+const doorWallConstraints = DOORS.map(([a, b]) => new AllDifferent(cc.at(a), cc.at(b)));
+
+// Ghosts: distinct digits, distinct rooms (entailed by visiting all ghosts with
+// each ghost holding the lowest path digit in its room), and orthogonal room vision.
+// Multi-segment NFA over [ghost, CC(ghost)] and each outward ray of CC cells:
+// counts contiguous cells matching CC(ghost) starting at 1 (itself), stopping at walls.
+const ghostVisionSpec = NFA.encodeSpec({
+  startState: { phase: 'digit' },
+  transition(state, v) {
+    if (v === SEGMENT_BREAK) {
+      if (state.phase !== 'ray') return undefined;
+      return {
+        phase: 'ray',
+        target: state.target,
+        reg: state.reg,
+        count: state.count,
+        blocked: false,
+      };
     }
-    if (value !== UNUSED && value !== USED) return undefined;
-    const count = state.count + (value === USED ? 1 : 0);
-    return count > state.want ? undefined : { want: state.want, count };
+    if (state.phase === 'digit') {
+      return v >= 1 && v <= 9 ? { phase: 'reg', target: v } : undefined;
+    }
+    if (state.phase === 'reg') {
+      return v >= 1 && v <= 9
+        ? { phase: 'ray', target: state.target, reg: v, count: 1, blocked: false }
+        : undefined;
+    }
+    if (state.phase === 'ray') {
+      if (state.blocked) return state;
+      if (v === state.reg) {
+        const next = state.count + 1;
+        return next <= state.target
+          ? { phase: 'ray', target: state.target, reg: state.reg, count: next, blocked: false }
+          : undefined;
+      }
+      return {
+        phase: 'ray',
+        target: state.target,
+        reg: state.reg,
+        count: state.count,
+        blocked: true,
+      };
+    }
+    return undefined;
   },
-  accept: (state) => state !== 'flag' && state.count === state.want,
-}, 9);
-const degreeSpecs = { through: degreeSpec(2), oneEdge: degreeSpec(1) };
-const degrees = graph.cells().map(cell => {
-  const spec = (cell === START || cell === END || PASSAGES.includes(cell))
-    ? degreeSpecs.oneEdge : degreeSpecs.through;
-  return new NFA(spec, 'degree', member.at(cell), ...incidentEdges(cell));
+  accept: state => state.phase === 'ray' && state.count === state.target,
+}, shape, { multiSegment: true });
+
+const ghostRays = cell => [[-1, 0], [1, 0], [0, -1], [0, 1]]
+  .map(([dr, dc]) => cc.ray(cc.at(cell), dr, dc).slice(1))
+  .filter(ray => ray.length > 0);
+
+const ghostConstraints = [
+  new AllDifferent(...GHOSTS),
+  new AllDifferent(...cc.at(GHOSTS)),
+  ...GHOSTS.map(g => new NFA(ghostVisionSpec, 'GhostVision', [g, cc.at(g)], ...ghostRays(g))),
+];
+
+// Secret passage pairing: VP1..VP6 is a fixed-point-free involution on 1..6
+// where VP[i] === j+1 iff digit(PASSAGES[i]) === digit(PASSAGES[j]).
+const vpVar = new Var('VP', 'passagePartner', 6);
+const vpCells = vpVar.cells();
+const vpCell = i => vpCells[i];
+const passagePairingConstraints = [
+  ...PASSAGES.map((_, i) => new Given(
+    vpCell(i),
+    ...[1, 2, 3, 4, 5, 6].filter(v => v !== i + 1),
+  )),
+];
+
+const sameDigitPairSpecs = [1, 2, 3, 4, 5, 6].map(jCode => NFA.encodeSpec({
+  startState: { phase: 'vp' },
+  transition(state, v) {
+    if (state.phase === 'vp') return { phase: 'd1', paired: v === jCode };
+    if (state.phase === 'd1') return { phase: 'd2', paired: state.paired, d1: v };
+    if (state.phase === 'd2') return (v === state.d1) === state.paired ? { phase: 'done' } : undefined;
+    return undefined;
+  },
+  accept: state => state.phase === 'done',
+}, shape));
+
+const teleportDirSpecs = [1, 2, 3, 4, 5, 6].map(jCode => NFA.encodeSpec({
+  startState: { phase: 'vp' },
+  transition(state, v) {
+    if (state.phase === 'vp') return v === jCode ? { phase: 'out' } : { phase: 'skip' };
+    if (state.phase === 'skip') return state;
+    if (state.phase === 'out') return { phase: 'in', isPortal: v === PORTAL };
+    if (state.phase === 'in') return (v === PORTAL) === state.isPortal ? { phase: 'done' } : undefined;
+    return undefined;
+  },
+  accept: state => state.phase === 'skip' || state.phase === 'done',
+}, shape));
+
+const passagePairRelations = [];
+for (let i = 0; i < PASSAGES.length; i++) {
+  for (let j = i + 1; j < PASSAGES.length; j++) {
+    const iCode = i + 1;
+    const jCode = j + 1;
+    const involKey = Pair.fnToKey((a, b) => (a === jCode) === (b === iCode), shape);
+    passagePairRelations.push(
+      new Pair(involKey, 'PassageInvolution', vpCell(i), vpCell(j)),
+      new NFA(sameDigitPairSpecs[j], 'PassageSameDigit', vpCell(i), PASSAGES[i], PASSAGES[j]),
+      new NFA(teleportDirSpecs[j], 'PassageTeleportFwd', vpCell(i), vo.at(PASSAGES[i]), vi.at(PASSAGES[j])),
+      new NFA(teleportDirSpecs[j], 'PassageTeleportRev', vpCell(i), vo.at(PASSAGES[j]), vi.at(PASSAGES[i])),
+    );
+  }
+}
+
+// Local directed path structure on VI/VO:
+// - START has VI=NONE, VO in legal orthogonal dirs.
+// - END has VO=NONE, VI in legal orthogonal dirs.
+// - Other ghosts must be visited orthogonally with VI !== VO.
+// - Passages are off-path (NONE, NONE), entered orthogonally and exiting via PORTAL,
+//   or entered via PORTAL and exiting orthogonally.
+// - All other cells are off-path (NONE, NONE) or in/out orthogonal with VI !== VO.
+const regularIoKey = Pair.fnToKey(
+  (a, b) => (a === NONE && b === NONE) || (a >= 2 && a <= 5 && b >= 2 && b <= 5 && a !== b),
+  shape,
+);
+const passageIoKey = Pair.fnToKey(
+  (a, b) => (a === NONE && b === NONE)
+    || (a >= 2 && a <= 5 && b === PORTAL)
+    || (a === PORTAL && b >= 2 && b <= 5),
+  shape,
+);
+
+const pathNodeConstraints = allCells.flatMap(cell => {
+  const dirs = legalOrthDirs(cell);
+  if (cell === START) {
+    return [new Given(vi.at(cell), NONE), new Given(vo.at(cell), ...dirs)];
+  }
+  if (cell === END) {
+    return [new Given(vi.at(cell), ...dirs), new Given(vo.at(cell), NONE)];
+  }
+  if (GHOST_SET.has(cell)) {
+    return [
+      new Given(vi.at(cell), ...dirs),
+      new Given(vo.at(cell), ...dirs),
+      new AllDifferent(vi.at(cell), vo.at(cell)),
+    ];
+  }
+  if (PASSAGE_SET.has(cell)) {
+    return [
+      new Given(vi.at(cell), NONE, PORTAL, ...dirs),
+      new Given(vo.at(cell), NONE, PORTAL, ...dirs),
+      new Pair(passageIoKey, 'PassageIO', vi.at(cell), vo.at(cell)),
+    ];
+  }
+  return [
+    new Given(vi.at(cell), NONE, ...dirs),
+    new Given(vo.at(cell), NONE, ...dirs),
+    new Pair(regularIoKey, 'PathIO', vi.at(cell), vo.at(cell)),
+  ];
 });
-// The path starts at the entry, ends at the attic ghost, and visits every ghost.
-const onPath = [START, ...GHOSTS].map(c => new Given(member.at(c), ONPATH));
 
-// Wall rule: a step may cross a room wall only at a door, so any USED edge that
-// is not one of the 9 drawn doors joins two cells of the same room.
-const wallSpec = NFA.encodeSpec({
-  startState: 'edge',
-  transition: (state, value) => {
-    if (state === 'edge') {
-      if (value === UNUSED) return 'skip1';
-      if (value === USED) return 'first';
+// Orthogonal edge agreement: VO(u) points to v iff VI(v) comes from u.
+const edgeAgreeKeys = {
+  [DIR_N]: Pair.fnToKey((a, b) => (a === DIR_N) === (b === DIR_S), shape),
+  [DIR_S]: Pair.fnToKey((a, b) => (a === DIR_S) === (b === DIR_N), shape),
+  [DIR_W]: Pair.fnToKey((a, b) => (a === DIR_W) === (b === DIR_E), shape),
+  [DIR_E]: Pair.fnToKey((a, b) => (a === DIR_E) === (b === DIR_W), shape),
+};
+const edgeAgreeConstraints = allOrthEdges.flatMap(({ u, v, dFwd, dRev }) => [
+  new Pair(edgeAgreeKeys[dFwd], 'EdgeAgree', vo.at(u), vi.at(v)),
+  new Pair(edgeAgreeKeys[dRev], 'EdgeAgree', vo.at(v), vi.at(u)),
+]);
+
+// Wall gate: on any non-door edge, using the edge in either direction requires CC(u) === CC(v).
+const makeWallGateSpec = (dFwd, dRev) => NFA.encodeSpec({
+  startState: { phase: 'u' },
+  transition(state, v) {
+    if (state.phase === 'u') return { phase: 'v', used: v === dFwd };
+    if (state.phase === 'v') return (state.used || v === dRev) ? { phase: 'c1' } : { phase: 'skip' };
+    if (state.phase === 'skip') return state;
+    if (state.phase === 'c1') return { phase: 'c2', c1: v };
+    if (state.phase === 'c2') return v === state.c1 ? { phase: 'done' } : undefined;
+    return undefined;
+  },
+  accept: state => state.phase === 'skip' || state.phase === 'done',
+}, shape);
+
+const wallGateHSpec = makeWallGateSpec(DIR_E, DIR_W);
+const wallGateVSpec = makeWallGateSpec(DIR_S, DIR_N);
+const wallGateConstraints = nonDoorEdges.map(({ u, v, dFwd }) => new NFA(
+  dFwd === DIR_E ? wallGateHSpec : wallGateVSpec,
+  'WallGate',
+  vo.at(u),
+  vo.at(v),
+  cc.at(u),
+  cc.at(v),
+));
+
+// Base-9 path position (VH, VL): pos = 9*(VH-1) + (VL-1) in 0..80 on-path,
+// (10, 10) off-path. Strictly increasing by 1 along every used orthogonal or
+// teleport step eliminates all subtours and provides exact path order.
+const onPathSentinelKey = Pair.fnToKey((a, b) => (a === NONE) === (b === SENTINEL), shape);
+const bothSentinelKey = Pair.fnToKey((a, b) => (a === SENTINEL) === (b === SENTINEL), shape);
+
+const posDomainConstraints = allCells.flatMap(cell => {
+  if (cell === START) {
+    return [new Given(vh.at(cell), 1), new Given(vl.at(cell), 1)];
+  }
+  return [
+    new Pair(onPathSentinelKey, 'PosOnPath', vi.at(cell), vh.at(cell)),
+    new Pair(bothSentinelKey, 'PosSentinelPair', vh.at(cell), vl.at(cell)),
+  ];
+});
+
+const makeOrthPosStepSpec = dirCode => NFA.encodeSpec({
+  startState: { phase: 'dir' },
+  transition(state, v) {
+    if (state.phase === 'dir') return v === dirCode ? { phase: 'hu' } : { phase: 'skip' };
+    if (state.phase === 'skip') return state;
+    if (state.phase === 'hu') return v >= 1 && v <= 9 ? { phase: 'lu', hu: v } : undefined;
+    if (state.phase === 'lu') {
+      if (v < 1 || v > 9) return undefined;
+      const nh = v === 9 ? state.hu + 1 : state.hu;
+      const nl = v === 9 ? 1 : v + 1;
+      return nh <= 9 ? { phase: 'hv', nh, nl } : undefined;
+    }
+    if (state.phase === 'hv') return v === state.nh ? { phase: 'lv', nl: state.nl } : undefined;
+    if (state.phase === 'lv') return v === state.nl ? { phase: 'done' } : undefined;
+    return undefined;
+  },
+  accept: state => state.phase === 'skip' || state.phase === 'done',
+}, shape);
+
+const orthPosSpecs = {
+  [DIR_N]: makeOrthPosStepSpec(DIR_N),
+  [DIR_S]: makeOrthPosStepSpec(DIR_S),
+  [DIR_W]: makeOrthPosStepSpec(DIR_W),
+  [DIR_E]: makeOrthPosStepSpec(DIR_E),
+};
+
+const orthPosStepConstraints = allOrthEdges.flatMap(({ u, v, dFwd, dRev }) => [
+  new NFA(orthPosSpecs[dFwd], 'OrthPosStep', vo.at(u), vh.at(u), vl.at(u), vh.at(v), vl.at(v)),
+  new NFA(orthPosSpecs[dRev], 'OrthPosStep', vo.at(v), vh.at(v), vl.at(v), vh.at(u), vl.at(u)),
+]);
+
+const makePortalPosStepSpec = jCode => NFA.encodeSpec({
+  startState: { phase: 'vp' },
+  transition(state, v) {
+    if (state.phase === 'vp') return v === jCode ? { phase: 'dir' } : { phase: 'skip' };
+    if (state.phase === 'skip') return state;
+    if (state.phase === 'dir') return v === PORTAL ? { phase: 'hu' } : { phase: 'skip' };
+    if (state.phase === 'hu') return v >= 1 && v <= 9 ? { phase: 'lu', hu: v } : undefined;
+    if (state.phase === 'lu') {
+      if (v < 1 || v > 9) return undefined;
+      const nh = v === 9 ? state.hu + 1 : state.hu;
+      const nl = v === 9 ? 1 : v + 1;
+      return nh <= 9 ? { phase: 'hv', nh, nl } : undefined;
+    }
+    if (state.phase === 'hv') return v === state.nh ? { phase: 'lv', nl: state.nl } : undefined;
+    if (state.phase === 'lv') return v === state.nl ? { phase: 'done' } : undefined;
+    return undefined;
+  },
+  accept: state => state.phase === 'skip' || state.phase === 'done',
+}, shape);
+
+const portalPosSpecs = [1, 2, 3, 4, 5, 6].map(makePortalPosStepSpec);
+const portalPosStepConstraints = [];
+for (let i = 0; i < PASSAGES.length; i++) {
+  for (let j = 0; j < PASSAGES.length; j++) {
+    if (i === j) continue;
+    portalPosStepConstraints.push(new NFA(
+      portalPosSpecs[j],
+      'PortalPosStep',
+      vpCell(i),
+      vo.at(PASSAGES[i]),
+      vh.at(PASSAGES[i]),
+      vl.at(PASSAGES[i]),
+      vh.at(PASSAGES[j]),
+      vl.at(PASSAGES[j]),
+    ));
+  }
+}
+
+// Room ghost broadcast (VD = ghost digit, VG = ghost VH, VW = ghost VL):
+// Equal across all in-room edges, pinned to each ghost's (digit, VH, VL) at
+// ghost cells, and equal to 10 on the exactly 18 cells of the 2 ghostless rooms.
+const sameRegionEqualSpec = NFA.encodeSpec({
+  startState: { phase: 'c1' },
+  transition(state, v) {
+    if (state.phase === 'c1') return { phase: 'c2', c1: v };
+    if (state.phase === 'c2') return v === state.c1 ? { phase: 'x1' } : { phase: 'skip' };
+    if (state.phase === 'skip') return state;
+    if (state.phase === 'x1') return { phase: 'x2', x1: v };
+    if (state.phase === 'x2') return v === state.x1 ? { phase: 'done' } : undefined;
+    return undefined;
+  },
+  accept: state => state.phase === 'skip' || state.phase === 'done',
+}, shape);
+
+const ghostlessCountSpec = NFA.encodeSpec({
+  startState: { count: 0 },
+  transition(state, v) {
+    const next = state.count + (v === SENTINEL ? 1 : 0);
+    return next <= 18 ? { count: next } : undefined;
+  },
+  accept: state => state.count === 18,
+}, shape);
+
+const roomGhostBroadcastConstraints = [
+  ...GHOSTS.flatMap(g => [
+    new SameValues(2, vd.at(g), g),
+    new SameValues(2, vg.at(g), vh.at(g)),
+    new SameValues(2, vw.at(g), vl.at(g)),
+  ]),
+  ...allCells.flatMap(c => [
+    new Pair(bothSentinelKey, 'GhostSentinelDG', vd.at(c), vg.at(c)),
+    new Pair(bothSentinelKey, 'GhostSentinelGW', vg.at(c), vw.at(c)),
+  ]),
+  ...nonDoorEdges.flatMap(({ u, v }) => [
+    new NFA(sameRegionEqualSpec, 'BroadcastGhostDigit', cc.at(u), cc.at(v), vd.at(u), vd.at(v)),
+    new NFA(sameRegionEqualSpec, 'BroadcastGhostVH', cc.at(u), cc.at(v), vg.at(u), vg.at(v)),
+    new NFA(sameRegionEqualSpec, 'BroadcastGhostVL', cc.at(u), cc.at(v), vw.at(u), vw.at(v)),
+  ]),
+  new NFA(ghostlessCountSpec, 'GhostlessRoomCells', ...vd.cells()),
+];
+
+// Ghost holds the lowest path digit in its room.
+const startAboveGhostKey = Pair.fnToKey((a, b) => a === SENTINEL || b > a, shape);
+const lowestInRoomSpec = NFA.encodeSpec({
+  startState: { phase: 'in' },
+  transition(state, v) {
+    if (state.phase === 'in') return v === NONE ? { phase: 'skip' } : { phase: 'gd' };
+    if (state.phase === 'skip') return state;
+    if (state.phase === 'gd') return v === SENTINEL ? { phase: 'skip' } : { phase: 'd', gd: v };
+    if (state.phase === 'd') return v > state.gd ? { phase: 'done' } : undefined;
+    return undefined;
+  },
+  accept: state => state.phase === 'skip' || state.phase === 'done',
+}, shape);
+
+const lowestPathDigitConstraints = allCells
+  .filter(c => !GHOST_SET.has(c))
+  .map(c => (c === START
+    ? new Pair(startAboveGhostKey, 'StartAboveGhost', vd.at(c), c)
+    : new NFA(lowestInRoomSpec, 'GhostLowestInRoom', vi.at(c), vd.at(c), c)));
+
+// Hot-and-cold phase VT per cell: compares (VH, VL) against room ghost's (VG, VW).
+// Cells: [VH, VG, VL, VW, VT].
+const phaseSpec = NFA.encodeSpec({
+  startState: { phase: 'ph' },
+  transition(state, v) {
+    if (state.phase === 'ph') {
+      return v === SENTINEL ? { phase: 'skip1' } : { phase: 'gh', ph: v };
+    }
+    if (state.phase === 'skip1') return { phase: 'skip2' };
+    if (state.phase === 'skip2') return { phase: 'skip3' };
+    if (state.phase === 'skip3') return { phase: 'expect', vt: PHASE_NONE };
+    if (state.phase === 'gh') {
+      if (v === SENTINEL) return { phase: 'skip2' };
+      if (state.ph < v) return { phase: 'decided1', vt: PHASE_BEFORE };
+      if (state.ph > v) return { phase: 'decided1', vt: PHASE_AFTER };
+      return { phase: 'pl' };
+    }
+    if (state.phase === 'decided1') return { phase: 'decided2', vt: state.vt };
+    if (state.phase === 'decided2') return { phase: 'expect', vt: state.vt };
+    if (state.phase === 'pl') return { phase: 'gl', pl: v };
+    if (state.phase === 'gl') {
+      return { phase: 'expect', vt: state.pl < v ? PHASE_BEFORE : PHASE_AFTER };
+    }
+    if (state.phase === 'expect') return v === state.vt ? { phase: 'done' } : undefined;
+    return undefined;
+  },
+  accept: state => state.phase === 'done',
+}, shape);
+
+const phaseConstraints = allCells.map(c => new NFA(
+  phaseSpec,
+  'HotColdPhase',
+  vh.at(c),
+  vg.at(c),
+  vl.at(c),
+  vw.at(c),
+  vt.at(c),
+));
+
+// Hot-and-cold step monotonicity on every non-door directed edge u -> v:
+// since non-door used edges stay in one room, VT(u) governs the step direction.
+const makeTempStepSpec = dirCode => NFA.encodeSpec({
+  startState: { phase: 'dir' },
+  transition(state, v) {
+    if (state.phase === 'dir') return v === dirCode ? { phase: 'vt' } : { phase: 'skip' };
+    if (state.phase === 'skip') return state;
+    if (state.phase === 'vt') {
+      if (v === PHASE_NONE) return { phase: 'skip' };
+      if (v === PHASE_BEFORE) return { phase: 'u', mode: 'dec' };
+      if (v === PHASE_AFTER) return { phase: 'u', mode: 'inc' };
       return undefined;
     }
-    if (state === 'skip1') return 'skip2';
-    if (state === 'skip2') return 'unused';
-    if (state === 'first') return 'saw' + value;
-    if (state.startsWith('saw')) return value === +state.slice(3) ? 'match' : undefined;
-    return undefined;
-  },
-  accept: (state) => state === 'unused' || state === 'match',
-}, 9);
-const doorEdges = new Set(DOORS.map(([a, b]) => edgeVar(a, b)));
-const wallGate = [
-  ...graph.cells().filter(c => parseCellId(c).col < 9).map(
-    c => [right.at(c), c, graph.step(c, 0, 1)]),
-  ...graph.cells().filter(c => parseCellId(c).row < 9).map(
-    c => [down.at(c), c, graph.step(c, 1, 0)]),
-].filter(([edge]) => !doorEdges.has(edge)).map(
-  ([edge, a, b]) => new NFA(wallSpec, 'wall', edge, cc.at(a), cc.at(b)));
-
-// Doors are always on walls: the two cells across a door are in different rooms.
-const doorsOnWalls = DOORS.map(
-  ([a, b]) => new AllDifferent(cc.at(a), cc.at(b)));
-
-// Ghost digit = cells of its own room visible along the four orthogonal rays,
-// itself included. A bare ChaosArrow control cell generates all four arms to the
-// grid edge and counts the shared start once; offset 0 counts the ghost's cell.
-const ghostCounts = GHOSTS.map(g => new ChaosArrow(g, 0));
-
-// A ghost holds the lowest path digit of its room: reading a cell's room label,
-// the ghost's room label, the cell's path flag and then the two digits, a cell
-// sharing the ghost's room and lying on the path must hold the larger digit.
-const ghostLowestSpec = NFA.encodeSpec({
-  startState: 'cellRoom',
-  transition: (state, value) => {
-    if (state === 'cellRoom') return 'room' + value;
-    if (state.startsWith('room')) {
-      return value === +state.slice(4) ? 'sameRoom' : 'elsewhere';
-    }
-    if (state === 'elsewhere') return 'skipA';
-    if (state === 'skipA') return 'skipB';
-    if (state === 'skipB') return 'free';
-    if (state === 'sameRoom') {
-      if (value === OFFPATH) return 'skipA';
-      if (value === ONPATH) return 'onPath';
-      return undefined;
-    }
-    if (state === 'onPath') return 'cellDigit' + value;
-    if (state.startsWith('cellDigit')) {
-      return value < +state.slice(9) ? 'ghostLower' : undefined;
+    if (state.phase === 'u') return { phase: 'v', mode: state.mode, u: v };
+    if (state.phase === 'v') {
+      const ok = state.mode === 'dec' ? v < state.u : v > state.u;
+      return ok ? { phase: 'done' } : undefined;
     }
     return undefined;
   },
-  accept: (state) => state === 'free' || state === 'ghostLower',
-}, 9);
-const ghostLowest = GHOSTS.flatMap(g => graph.cells().filter(c => c !== g).map(
-  c => new NFA(ghostLowestSpec, 'ghost lowest',
-    cc.at(c), cc.at(g), member.at(c), c, g)));
+  accept: state => state.phase === 'skip' || state.phase === 'done',
+}, shape);
 
-// Secret passage digits: among the 6 passage cells every digit appears exactly
-// twice or not at all, which is "each passage shares its digit with exactly one
-// other". The state carries the digits seen once and the digits already paired;
-// a third occurrence is rejected, and an unpaired digit is pruned once too few
-// cells remain to pair it.
-const passagePairSpec = NFA.encodeSpec({
-  startState: { once: [], done: [], read: 0 },
-  transition: ({ once, done, read }, value) => {
-    if (done.includes(value)) return undefined;
-    const paired = once.includes(value);
-    const nextOnce = paired ? once.filter(v => v !== value) : [...once, value].sort();
-    const nextDone = paired ? [...done, value].sort() : done;
-    const remaining = PASSAGES.length - read - 1;
-    if (nextOnce.length > remaining) return undefined;
-    return { once: nextOnce, done: nextDone, read: read + 1 };
-  },
-  accept: ({ once, read }) => read === PASSAGES.length && once.length === 0,
-}, 9);
-const passageDigits = new NFA(passagePairSpec, 'passage pairs', ...PASSAGES);
+const tempStepSpecs = {
+  [DIR_N]: makeTempStepSpec(DIR_N),
+  [DIR_S]: makeTempStepSpec(DIR_S),
+  [DIR_W]: makeTempStepSpec(DIR_W),
+  [DIR_E]: makeTempStepSpec(DIR_E),
+};
 
-// A passage is on the path exactly when the passage it shares its digit with is:
-// you leave the one you entered by that partner, and cannot re-enter either.
-const passagePartnerSpec = NFA.encodeSpec({
-  startState: 'digitA',
-  transition: (state, value) => {
-    if (state === 'digitA') return 'digit' + value;
-    if (state.startsWith('digit')) {
-      return value === +state.slice(5) ? 'partners' : 'unrelated';
-    }
-    if (state === 'unrelated') return 'skip';
-    if (state === 'skip') return 'free';
-    if (state === 'partners') return 'flag' + value;
-    if (state.startsWith('flag')) return value === +state.slice(4) ? 'agree' : undefined;
-    return undefined;
-  },
-  accept: (state) => state === 'free' || state === 'agree',
-}, 9);
-const passagePartners = PASSAGES.flatMap((a, i) => PASSAGES.slice(i + 1).map(
-  b => new NFA(passagePartnerSpec, 'passage partner',
-    a, b, member.at(a), member.at(b))));
-
-const ratio1to3 = Pair.fnToKey((a, b) => a === 3 * b || b === 3 * a, 9);
-const bats = BATS.map(([a, b]) => new Pair(ratio1to3, 'bat', a, b));
+const hotColdStepConstraints = nonDoorEdges.flatMap(({ u, v, dFwd, dRev }) => [
+  new NFA(tempStepSpecs[dFwd], 'HotColdStep', vo.at(u), vt.at(u), u, v),
+  new NFA(tempStepSpecs[dRev], 'HotColdStep', vo.at(v), vt.at(v), v, u),
+]);
 
 return [
-  new Shape('9x9'),
+  shape,
   new NoBoxes(),
   new ChaosConstruction(),
-  right.toVar('path right edges'),
-  down.toVar('path down edges'),
-  member.toVar('path cells'),
-  ...varDomains,
-  ...degrees,
-  ...onPath,
-  ...wallGate,
-  ...doorsOnWalls,
-  ...ghostCounts,
-  ...ghostLowest,
-  new AllDifferent(...GHOSTS),
-  passageDigits,
-  ...passagePartners,
-  ...bats,
+  vi.toVar('pathIn'),
+  vo.toVar('pathOut'),
+  vh.toVar('posHi'),
+  vl.toVar('posLo'),
+  vd.toVar('roomGhostDigit'),
+  vg.toVar('roomGhostPosHi'),
+  vw.toVar('roomGhostPosLo'),
+  vt.toVar('hotColdPhase'),
+  vpVar,
+  gridDigitsDomain,
+  vtDomain,
+  ...batConstraints,
+  ...doorWallConstraints,
+  ...ghostConstraints,
+  ...passagePairingConstraints,
+  ...passagePairRelations,
+  ...pathNodeConstraints,
+  ...edgeAgreeConstraints,
+  ...wallGateConstraints,
+  ...posDomainConstraints,
+  ...orthPosStepConstraints,
+  ...portalPosStepConstraints,
+  ...roomGhostBroadcastConstraints,
+  ...lowestPathDigitConstraints,
+  ...phaseConstraints,
+  ...hotColdStepConstraints,
 ];

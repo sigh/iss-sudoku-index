@@ -1,2 +1,13 @@
 .~R1C3_5~R1C9_7~R3C3_6~R3C9_9~R4C1_3~R4C7_5~R6C3_2~R6C9_8~R7C1_7~R7C7_9~R9C1_6~R9C7_1
-.Pair~CoAKgCoAKgCoAC~_mark1~R1C1~R2C2~_mark10~R4C8~R5C9~_mark11~R4C9~R5C8~_mark12~R5C4~R6C5~_mark13~R5C8~R6C7~_mark14~R7C2~R8C1~_mark15~R7C3~R8C2~_mark16~R7C8~R8C7~_mark17~R8C4~R9C5~_mark18~R8C5~R9C4~_mark19~R8C9~R9C8~_mark2~R1C4~R2C5~_mark3~R1C8~R2C9~_mark4~R2C4~R3C5~_mark5~R2C8~R3C7~_mark6~R3C2~R4C3~_mark7~R4C2~R5C3~_mark8~R4C3~R5C2~_mark9~R4C6~R5C5
+.Replicate~JCBCQQIAAAAB
+.Pair~CoAKgCoAKgCoAC~_diagonal%20consecutive~R1C1~R2C2
+.End
+.Replicate~AAIAQSABADBR
+.Pair~CoAKgCoAKgCoAC~_diagonal%20consecutive~R1C2~R2C1
+.End
+.Replicate~25e9rP37f_7e
+.Pair~9X_1f9X_1f9X_F~_diagonal%20non-consecutive~R1C1~R2C2
+.End
+.Replicate~_7X_rN_6f86O
+.Pair~9X_1f9X_1f9X_F~_diagonal%20non-consecutive~R1C2~R2C1
+.End

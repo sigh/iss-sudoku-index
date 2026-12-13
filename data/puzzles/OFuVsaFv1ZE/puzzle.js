@@ -3,110 +3,256 @@
 // Video: https://www.youtube.com/watch?v=OFuVsaFv1ZE
 // Source: https://sudokupad.app/kh62gdjsgt
 
-// Rules.
-//
-// 1. Normal sudoku in the central 9x9. There are no given digits.
-// 2. Full Rank. The 9 rows and 9 columns, each read in both directions, form 36
-//    nine-digit numbers. Each cell of the ring outside the grid holds the rank,
-//    1 to 36 in ascending order, of the number read from that cell along its row
-//    or column.
-// 3. Digits may not repeat within a cage. A cage's digits are the grid digits in
-//    it together with the decimal digits of every rank clue in it, so a two-digit
-//    rank blocks both of its digits: 11, 22 and 33 cannot appear in a cage, and
-//    8 and 18 cannot share one. A rank's units digit may be 0 (ranks 10, 20, 30).
-//
-// Encoded: rule 1; rule 3 in full over the ranks as modelled below; and of rule 2
-// the leading-digit block of every rank clue that lies in a cage.
-//
-// The leading-digit block. The first digit of each of the 36 numbers is the grid
-// cell adjacent to its clue, so the 36 leading digits are row 1, row 9, column 1
-// and column 9 taken once each: every digit 1-9 leads exactly four numbers. A
-// number leading with d is therefore above the 4(d-1) numbers leading smaller and
-// below the 4(9-d) leading larger, so its rank lies in 4d-3 .. 4d. This holds
-// whatever convention breaks a tie, since a tie can only be inside one block.
-//
-// Omitted: which of the four ranks of its block each number takes -- the ordering
-// among equal-leading-digit numbers, and with it the fact that the 36 ranks are
-// all distinct. Ranks are modelled only for the 18 ring cells that lie in a cage;
-// the other 18 ring cells enter no further rule.
+// Rules:
+// - Normal 9x9 sudoku rules apply within the central 9x9 grid.
+// - Full Rank: reading each row and column in both directions gives 36
+//   nine-digit numbers; each active outside cell holds the ascending rank
+//   (1..36) of its row or column read inward from that cell.
+// - No-repeat cages (6 cages, no sums): digits 0..9 may not repeat within a
+//   cage across interior cells and the decimal digits of outside ranks
+//   (forbidding 11, 22, 33, shared digits such as 8 and 18, and two ranks
+//   sharing 0 such as 10 and 20).
 
-// 0 is a rank digit but never a grid digit, so the alphabet is widened to 0-9 and
-// the grid cells are pinned back to 1-9.
-const shape = new Shape('9x9', '0-9');
+const shape = new Shape('9x9');
+const geom = cellGeometry(shape);
 const graph = cellGraph(shape);
 
-// Clue ids name the line and the reading direction: 'C3d' is column 3 read
-// downwards (its clue sits above the grid), 'C3u' column 3 read upwards (clue
-// below), 'R5r' row 5 read rightwards (clue to the left), 'R5l' row 5 read
-// leftwards (clue to the right). A number's first digit is the grid cell nearest
-// its clue.
-const leadCell = (clue) => {
-  const n = Number(clue[1]);
-  switch (clue[2]) {
-    case 'd': return makeCellId(1, n);
-    case 'u': return makeCellId(9, n);
-    case 'r': return makeCellId(n, 1);
-    case 'l': return makeCellId(n, 9);
-  }
+const rows = graph.rows();
+const cols = graph.columns();
+
+// Directed 9-cell line for each outside clue token (T/B = col down/up, L/R = row right/left).
+const lineFor = (token) => {
+  const dir = token[0];
+  const idx = Number(token.slice(1)) - 1;
+  if (dir === 'T') return cols[idx];
+  if (dir === 'B') return cols[idx].slice().reverse();
+  if (dir === 'L') return rows[idx];
+  return rows[idx].slice().reverse();
 };
 
-// The six drawn cages, each as the rank clues and the grid cells it covers.
+// Drawn no-total cages mapped to central 9x9 coordinates and yellow-shaded outside rank clues.
 const CAGES = [
-  { clues: ['C1d', 'C2d', 'C3d'], cells: ['R1C2', 'R2C2', 'R2C3', 'R3C2', 'R4C2'] },
-  { clues: ['R2l', 'R3l', 'R4l'], cells: ['R2C8', 'R3C8', 'R3C9', 'R4C8', 'R4C9'] },
-  { clues: ['R5r'], cells: [] },
-  { clues: ['R9r', 'C1u', 'C2u', 'C3u', 'C4u'], cells: ['R9C1', 'R9C2'] },
-  { clues: ['C5u', 'C6u', 'C7u'], cells: ['R8C4', 'R9C3', 'R9C4', 'R9C5'] },
-  { clues: ['R8l', 'R9l', 'C8u'], cells: ['R8C6', 'R9C6', 'R9C7', 'R9C8', 'R9C9'] },
+  {
+    name: 'A',
+    outside: ['T1', 'T2', 'T3'],
+    inside: ['R1C2', 'R2C2', 'R2C3', 'R3C2', 'R4C2'],
+  },
+  {
+    name: 'B',
+    outside: ['R2', 'R3', 'R4'],
+    inside: ['R2C8', 'R3C8', 'R3C9', 'R4C8', 'R4C9'],
+  },
+  {
+    name: 'C',
+    outside: ['L5'],
+    inside: [],
+  },
+  {
+    name: 'D',
+    outside: ['L9', 'B1', 'B2', 'B3', 'B4'],
+    inside: ['R9C1', 'R9C2'],
+  },
+  {
+    name: 'E',
+    outside: ['B5', 'B6', 'B7'],
+    inside: ['R8C4', 'R9C3', 'R9C4', 'R9C5'],
+  },
+  {
+    name: 'F',
+    outside: ['R8', 'R9', 'B8'],
+    inside: ['R8C6', 'R9C6', 'R9C7', 'R9C8', 'R9C9'],
+  },
 ];
 
-const CLUES = CAGES.flatMap(cage => cage.clues);
-const index = clue => CLUES.indexOf(clue) + 1;
+// In any 9x9 sudoku, all 36 directed row/column numbers are strictly distinct
+// and exactly 4 start with each digit d in 1..9 (one per side). Thus a line's
+// rank is 4 * (d - 1) + k, where d is its first grid cell and k in 1..4 is its
+// offset within that 4-line block, stored in VO1..VO18.
+const outsideList = CAGES.flatMap((cage) => cage.outside);
+const offsetVar = new Var('O', 'outside rank offsets', outsideList.length);
+const offsetOf = Object.fromEntries(
+  outsideList.map((token, i) => [token, offsetVar.cell(i + 1)]),
+);
+const offsetDomains = cellGraph('2x9').makeOverlay('VO')
+  .makeReplicate(new Given(offsetVar.cell(1), 1, 2, 3, 4));
 
-// One rank per modelled clue, held as its two decimal digits plus the offset
-// within its leading-digit block. tens = 0 means a one-digit rank, which
-// contributes only its units digit to a cage.
-const tens = new Var('T', 'rank tens digit, 0 when the rank is one digit', CLUES.length);
-const units = new Var('U', 'rank units digit', CLUES.length);
-const offset = new Var('K', 'rank offset within its leading-digit block', CLUES.length);
-const tensOf = clue => tens.cell(index(clue));
-const unitsOf = clue => units.cell(index(clue));
+// Decimal digits of rank r = 4 * (d - 1) + k, or null for repeated-digit ranks 11, 22, 33.
+const rankDigits = (d, k) => {
+  const r = 4 * (d - 1) + k;
+  if (r < 10) return [r];
+  const tens = Math.floor(r / 10);
+  const ones = r % 10;
+  return tens === ones ? null : [tens, ones];
+};
 
-// rank = 10*tens + units = 4*lead - 4 + offset, with offset in 1..4: the block
-// derived above. units keeps the full 0-9 alphabet.
-const rankBlocks = CLUES.map(clue => new Sum(
-  4,
-  [leadCell(clue), 4], [offset.cell(index(clue)), 1],
-  [tensOf(clue), -10], [unitsOf(clue), -1]));
+const disjoint = (a, b) => !a.some((x) => b.includes(x));
 
-// A digit of a rank clue is compared with the other digits of its cage. The tens
-// digit is only a digit when it is not 0; grid digits are 1-9, so the guard only
-// ever matters against another rank digit (which may be 0).
-const TENS_VS_DIGIT = Pair.fnToKey((t, d) => t === 0 || t !== d, shape);
-const TENS_VS_TENS = Pair.fnToKey((a, b) => a === 0 || b === 0 || a !== b, shape);
-
-const cageRules = CAGES.flatMap(({ clues, cells }) => {
-  const tensCells = clues.map(tensOf);
-  // Grid digits and units digits are always real digits, so one group covers
-  // them; a clue's own units digit is included, which is the 11/22/33 case.
-  const alwaysDigits = [...cells, ...clues.map(unitsOf)];
-  return [
-    ...(alwaysDigits.length > 1 ? [new AllDifferent(...alwaysDigits)] : []),
-    ...tensCells.flatMap(t =>
-      alwaysDigits.map(d => new Pair(TENS_VS_DIGIT, 'cage tens digit', t, d))),
-    ...tensCells.flatMap((t, i) =>
-      tensCells.slice(i + 1).map(o => new Pair(TENS_VS_TENS, 'cage tens digits', t, o))),
-  ];
+// Full Rank binding: each outside cell's (firstDigit, offset) selects the exact
+// rank r in 1..36 enforced by FullRank (which also fixes firstDigit = ceil(r / 4)).
+const fullRankBindings = outsideList.map((token) => {
+  const line = lineFor(token);
+  const offsetCell = offsetOf[token];
+  const branches = [];
+  for (let r = 1; r <= 36; r++) {
+    branches.push(new And([
+      new Given(offsetCell, ((r - 1) % 4) + 1),
+      FullRank.fromCells(r, line, geom),
+    ]));
+  }
+  return new Or(branches);
 });
+
+// Pair predicate for single-cell outside cage (L5): forbids 11, 22, 33.
+const validOutsideRankKey = Pair.fnToKey(
+  (d, k) => k <= 4 && rankDigits(d, k) !== null,
+  shape,
+);
+
+// NFA over [firstDigit, offset, ...insideCells]: rejects 11/22/33 and checks
+// that no listed interior cell equals any decimal digit of rank(d, k).
+// State phase 'd' -> 'k' -> 'in' (carries the 1 or 2 rank digits, b = -1 if single-digit).
+const outsideVsInsideSpec = NFA.encodeSpec({
+  startState: { phase: 'd' },
+  transition: (s, v) => {
+    if (s.phase === 'd') return { phase: 'k', d: v };
+    if (s.phase === 'k') {
+      if (v > 4) return undefined;
+      const digs = rankDigits(s.d, v);
+      if (!digs) return undefined;
+      return { phase: 'in', a: digs[0], b: digs.length > 1 ? digs[1] : -1 };
+    }
+    if (v === s.a || v === s.b) return undefined;
+    return s;
+  },
+  accept: (s) => s.phase === 'in',
+}, shape);
+
+// Same as outsideVsInsideSpec when firstDigit itself is an interior cell of the
+// same cage, avoiding duplicate cell IDs by also rejecting d in rankDigits(d, k).
+const outsideVsInsideSelfSpec = NFA.encodeSpec({
+  startState: { phase: 'd' },
+  transition: (s, v) => {
+    if (s.phase === 'd') return { phase: 'k', d: v };
+    if (s.phase === 'k') {
+      if (v > 4) return undefined;
+      const digs = rankDigits(s.d, v);
+      if (!digs || digs.includes(s.d)) return undefined;
+      return { phase: 'in', a: digs[0], b: digs.length > 1 ? digs[1] : -1 };
+    }
+    if (v === s.a || v === s.b) return undefined;
+    return s;
+  },
+  accept: (s) => s.phase === 'in',
+}, shape);
+
+// NFA over [d1, k1, d2, k2] for two outside clues in one cage with distinct first cells:
+// accepts iff both ranks are valid (not 11/22/33) and their decimal digit sets (including 0) are disjoint.
+const outsidePairDiffFirstSpec = NFA.encodeSpec({
+  startState: { phase: 'd1' },
+  transition: (s, v) => {
+    if (s.phase === 'd1') return { phase: 'k1', d1: v };
+    if (s.phase === 'k1') {
+      if (v > 4) return undefined;
+      const digs = rankDigits(s.d1, v);
+      if (!digs) return undefined;
+      return { phase: 'd2', a1: digs[0], b1: digs.length > 1 ? digs[1] : -1 };
+    }
+    if (s.phase === 'd2') return { phase: 'k2', a1: s.a1, b1: s.b1, d2: v };
+    if (s.phase === 'k2') {
+      if (v > 4) return undefined;
+      const digs = rankDigits(s.d2, v);
+      if (!digs) return undefined;
+      const d1 = s.b1 >= 0 ? [s.a1, s.b1] : [s.a1];
+      return disjoint(d1, digs) ? { phase: 'ok' } : undefined;
+    }
+    return undefined;
+  },
+  accept: (s) => s.phase === 'ok',
+}, shape);
+
+// NFA over [d, k1, k2] for two outside clues in one cage sharing their first cell (L9 & B1 at R9C1).
+const outsidePairSameFirstSpec = NFA.encodeSpec({
+  startState: { phase: 'd' },
+  transition: (s, v) => {
+    if (s.phase === 'd') return { phase: 'k1', d: v };
+    if (s.phase === 'k1') {
+      if (v > 4) return undefined;
+      const digs = rankDigits(s.d, v);
+      if (!digs) return undefined;
+      return { phase: 'k2', d: s.d, a1: digs[0], b1: digs.length > 1 ? digs[1] : -1 };
+    }
+    if (s.phase === 'k2') {
+      if (v > 4) return undefined;
+      const digs = rankDigits(s.d, v);
+      if (!digs) return undefined;
+      const d1 = s.b1 >= 0 ? [s.a1, s.b1] : [s.a1];
+      return disjoint(d1, digs) ? { phase: 'ok' } : undefined;
+    }
+    return undefined;
+  },
+  accept: (s) => s.phase === 'ok',
+}, shape);
+
+// Cage digit-non-repetition: interior AllDifferent + outside-vs-interior + outside-vs-outside.
+const cageInteriorAllDiff = CAGES
+  .filter((cage) => cage.inside.length >= 2)
+  .map((cage) => new AllDifferent(...cage.inside));
+
+const cageOutsideVsInside = CAGES.flatMap((cage) =>
+  cage.outside.map((token) => {
+    const firstCell = lineFor(token)[0];
+    const offsetCell = offsetOf[token];
+    if (cage.inside.length === 0) {
+      return new Pair(validOutsideRankKey, `cage ${cage.name} valid rank`, firstCell, offsetCell);
+    }
+    const includesFirst = cage.inside.includes(firstCell);
+    const otherInside = includesFirst
+      ? cage.inside.filter((c) => c !== firstCell)
+      : cage.inside;
+    return new NFA(
+      includesFirst ? outsideVsInsideSelfSpec : outsideVsInsideSpec,
+      `cage ${cage.name} ${token} vs interior`,
+      firstCell,
+      offsetCell,
+      ...otherInside,
+    );
+  }),
+);
+
+const cageOutsidePairs = CAGES.flatMap((cage) =>
+  cage.outside.flatMap((t1, i) =>
+    cage.outside.slice(i + 1).map((t2) => {
+      const f1 = lineFor(t1)[0];
+      const f2 = lineFor(t2)[0];
+      const o1 = offsetOf[t1];
+      const o2 = offsetOf[t2];
+      if (f1 === f2) {
+        return new NFA(
+          outsidePairSameFirstSpec,
+          `cage ${cage.name} ${t1} vs ${t2}`,
+          f1,
+          o1,
+          o2,
+        );
+      }
+      return new NFA(
+        outsidePairDiffFirstSpec,
+        `cage ${cage.name} ${t1} vs ${t2}`,
+        f1,
+        o1,
+        f2,
+        o2,
+      );
+    }),
+  ),
+);
 
 return [
   shape,
-  graph.makeReplicate(new Given('R1C1', 1, 2, 3, 4, 5, 6, 7, 8, 9)),
-  tens,
-  units,
-  offset,
-  ...CLUES.map(clue => new Given(tensOf(clue), 0, 1, 2, 3)),
-  ...CLUES.map(clue => new Given(offset.cell(index(clue)), 1, 2, 3, 4)),
-  ...rankBlocks,
-  ...cageRules,
+  offsetVar,
+  offsetDomains,
+  ...fullRankBindings,
+  ...cageInteriorAllDiff,
+  ...cageOutsideVsInside,
+  ...cageOutsidePairs,
 ];

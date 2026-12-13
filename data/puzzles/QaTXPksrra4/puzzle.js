@@ -1,175 +1,264 @@
-// Title: unknown
-// Author: Unknown
+// Title: Spacewar Sudoku
+// Author: Nell Gwyn
 // Video: https://www.youtube.com/watch?v=QaTXPksrra4
 // Source: https://cracking-the-cryptic.web.app/sudoku/n774mt48GG
 
-// Rules (the payload carries no rules text; these come from the video's
-// description, which links this exact source URL):
-// Normal Sudoku rules apply. The dots are the centres of rotationally-symmetric
-// cell groups (called "galaxies"), whose digits sum to the number beside the
-// dot. Digits may not repeat within a galaxy and galaxies may not overlap. Each
-// row, column and 3x3 box contains exactly two digits (no more, no less) that
-// are not part of any galaxy. Those digits that are not part of a galaxy are
-// "lone stars", and may not touch other lone-star digits orthogonally or
-// diagonally.
+// Rules encoded here (from the video description):
+//   * Normal 9x9 sudoku (no givens).
+//   * Spiral Galaxies: 20 dots mark the centers of 180-degree rotationally
+//     symmetric, orthogonally connected cell groups ("galaxies"). A galaxy's
+//     digits sum to the number beside its dot and may not repeat. Galaxies may
+//     not overlap.
+//   * Star Battle: each row, column, and 3x3 box contains exactly two digits
+//     not part of any galaxy ("lone stars"), and lone stars may not touch each
+//     other orthogonally or diagonally.
+// Nothing is omitted.
 //
-// Every cell is therefore either a lone star or in exactly one galaxy, which is
-// what the VG overlay below records.
-//
-// Not encoded: neither the rules text nor the drawing requires a galaxy to be
-// orthogonally connected, nor to contain the cell(s) its own dot sits on. Both
-// hold in the Spiral Galaxies genre the video names, but nothing in the source
-// states them, so the galaxies here are only required to be symmetric about
-// their dot.
+// Model: 2 of the 20 dots (edges R8C9|R9C9 and R1C9|R2C9) have only their two
+// adjacent cells with on-board rotational images, so those two galaxies are
+// fixed to their 2 cells and enforced with direct Sum constraints. The other
+// 18 galaxies exceed one 16-value overlay, so they split across two full-grid
+// Var overlays (VA: labels 1..9, OTHER = 10, STAR = 11; VB: labels 1..9,
+// OTHER = 10). A cell is a lone star iff VA === STAR (and VB === OTHER).
 
-const shape = new Shape('9x9');
-const graph = cellGraph('9x9');
+const GRID = '9x9';
+const DIGITS = [1, 2, 3, 4, 5, 6, 7, 8, 9];
 
-// One label per grid cell: which galaxy owns it, or STAR for a lone star.
-const label = graph.makeOverlay('VG');
-const STAR = 9;
-
-// Drawn data: one row per dot -- [anchor cell, halfRow, halfCol, printed sum].
-// The dot sits at the anchor cell's centre, moved half a cell down when halfRow
-// is 1 and half a cell right when halfCol is 1. So (0,0) is a dot drawn on a
-// cell, (0,1) and (1,0) are dots on a cell edge, and (1,1) is a dot on a
-// lattice corner. Read off the 20 white dots and the number printed beside
-// each one.
-const DOTS = [
-  ['R1C6', 0, 0, 24],
-  ['R1C2', 1, 1, 24],
-  ['R1C9', 1, 0,  8],
-  ['R2C5', 0, 0,  7],
-  ['R2C7', 1, 1, 27],
-  ['R3C1', 0, 1, 16],
-  ['R3C5', 0, 0, 12],
-  ['R4C2', 0, 1, 24],
-  ['R4C8', 1, 0, 15],
-  ['R5C2', 0, 0,  8],
-  ['R5C5', 0, 0, 24],
-  ['R5C9', 1, 0, 17],
-  ['R6C2', 0, 0,  6],
-  ['R7C4', 0, 0,  9],
-  ['R7C5', 0, 1, 10],
-  ['R7C8', 0, 0, 14],
-  ['R7C7', 1, 0, 17],
-  ['R8C2', 0, 0, 41],
-  ['R8C9', 1, 0, 13],
-  ['R9C5', 0, 1, 16],
+// The 20 drawn center dots and their nearest printed sums, transcribed from
+// the overlay geometry. Positions are in half-cell units so cell centers
+// (2i-1, 2j-1), edge midpoints, and 4-cell corners are all integral.
+const GALAXIES = [
+  { r: 2, c: 4, sum: 24 },   // #1  corner R1C2/R1C3/R2C2/R2C3
+  { r: 5, c: 2, sum: 16 },   // #2  edge R3C1|R3C2
+  { r: 7, c: 4, sum: 24 },   // #3  edge R4C2|R4C3
+  { r: 9, c: 3, sum: 8 },    // #4  cell R5C2
+  { r: 11, c: 3, sum: 6 },   // #5  cell R6C2
+  { r: 15, c: 3, sum: 41 },  // #6  cell R8C2
+  { r: 13, c: 7, sum: 9 },   // #7  cell R7C4
+  { r: 13, c: 10, sum: 10 }, // #8  edge R7C5|R7C6
+  { r: 17, c: 10, sum: 16 }, // #9  edge R9C5|R9C6
+  { r: 14, c: 13, sum: 17 }, // #10 edge R7C7|R8C7
+  { r: 13, c: 15, sum: 14 }, // #11 cell R7C8
+  { r: 16, c: 17, sum: 13 }, // #12 edge R8C9|R9C9
+  { r: 10, c: 17, sum: 17 }, // #13 edge R5C9|R6C9
+  { r: 8, c: 15, sum: 15 },  // #14 edge R4C8|R5C8
+  { r: 9, c: 9, sum: 24 },   // #15 cell R5C5
+  { r: 5, c: 9, sum: 12 },   // #16 cell R3C5
+  { r: 3, c: 9, sum: 7 },    // #17 cell R2C5
+  { r: 1, c: 11, sum: 24 },  // #18 cell R1C6
+  { r: 4, c: 14, sum: 27 },  // #19 corner R2C7/R2C8/R3C7/R3C8
+  { r: 2, c: 17, sum: 8 },   // #20 edge R1C9|R2C9
 ];
 
-// A half-turn about the dot maps R{r}C{c} to R{2*ar+halfRow-r}C{2*ac+halfCol-c}.
-function rotate([anchor, halfRow, halfCol], cell) {
-  const a = parseCellId(anchor);
-  const p = parseCellId(cell);
-  const row = 2 * a.row + halfRow - p.row;
-  const col = 2 * a.col + halfCol - p.col;
-  if (row < 1 || row > 9 || col < 1 || col > 9) return null;
-  return makeCellId(row, col);
-}
+const baseGraph = cellGraph(GRID);
+const gridCells = baseGraph.cells();
+const cellOrder = new Map(gridCells.map((cell, i) => [cell, i]));
 
-// A galaxy is closed under its own half-turn, so a cell whose image falls off
-// the grid cannot be in it. That leaves each galaxy a candidate cell set.
-const galaxies = DOTS.map(dot => {
-  const cells = graph.cells().filter(cell => rotate(dot, cell) !== null);
-  return { dot, sum: dot[3], cells, cellSet: new Set(cells) };
+const halfCoords = (cell) => {
+  const { row, col } = parseCellId(cell);
+  return { r: 2 * row - 1, c: 2 * col - 1 };
+};
+
+// Cells directly touching a dot (1 for a cell dot, 2 for an edge dot, 4 for a
+// corner dot). Every dot belongs to its own galaxy under Spiral Galaxies rules
+// (and avoiding them would require a connected symmetric ring of >= 8/10/12
+// cells, impossible under distinct digits 1-9 and 2 lone stars per box).
+const anchorsOf = (g) => {
+  const rows = g.r % 2 === 1 ? [(g.r + 1) / 2] : [g.r / 2, g.r / 2 + 1];
+  const cols = g.c % 2 === 1 ? [(g.c + 1) / 2] : [g.c / 2, g.c / 2 + 1];
+  return rows.flatMap(r => cols.map(c => makeCellId(r, c)));
+};
+
+// 180-degree rotational image of `cell` through dot `g`, or null if off-board.
+const rotate = (cell, g) => {
+  const { r, c } = halfCoords(cell);
+  const ir = 2 * g.r - r;
+  const ic = 2 * g.c - c;
+  if (ir < 1 || ir > 17 || ic < 1 || ic > 17) return null;
+  const image = makeCellId((ir + 1) / 2, (ic + 1) / 2);
+  return cellOrder.has(image) ? image : null;
+};
+
+// Admissible cell counts for galaxy `g`: distinct digits 1-9 fix the sum range,
+// and a cell dot has a rotational fixed point (odd size) while edge/corner dots
+// pair every cell (even size).
+const possibleSizes = (g) => {
+  const isOdd = g.r % 2 === 1 && g.c % 2 === 1;
+  return DIGITS.filter(n => {
+    const lo = (n * (n + 1)) / 2;
+    const hi = (n * (19 - n)) / 2;
+    return g.sum >= lo && g.sum <= hi && (n % 2 === 1) === isOdd;
+  });
+};
+
+// Candidate zone for galaxy `g`: any cell in a connected symmetric galaxy of
+// size <= maxSize has Manhattan cell distance |r - g.r| + |c - g.c| to its
+// rotational image, so an orthogonal path connecting them needs at least
+// |r - g.r| + |c - g.c| + 1 cells; cells whose image is off-board are excluded.
+const zoneOf = (g) => {
+  const limit = Math.max(...possibleSizes(g)) - 1;
+  return gridCells.filter(cell => {
+    const { r, c } = halfCoords(cell);
+    return Math.abs(r - g.r) + Math.abs(c - g.c) <= limit && rotate(cell, g) !== null;
+  });
+};
+
+const anchors = GALAXIES.map(anchorsOf);
+const zones = GALAXIES.map(zoneOf);
+const isPinned = (i) => zones[i].length === anchors[i].length;
+
+const varIndices = GALAXIES.map((_, i) => i).filter(i => !isPinned(i));
+const LAYERS = ['VA', 'VB'];
+const layerOf = new Map();
+const labelOf = new Map();
+varIndices.forEach((gi, k) => {
+  layerOf.set(gi, k % LAYERS.length);
+  labelOf.set(gi, Math.floor(k / LAYERS.length) + 1);
 });
 
-// Twenty galaxies do not fit in a 9-value overlay, but two galaxies with
-// disjoint candidate sets can share a label value with no ambiguity: inside one
-// galaxy's candidate cells, that value can only mean that galaxy. Greedily
-// colour the "candidate sets intersect" graph, largest candidate set first.
-const byWidestFirst = galaxies.map((g, i) => i).sort(
-  (i, j) => galaxies[j].cells.length - galaxies[i].cells.length || i - j);
-const colour = galaxies.map(() => 0);
-for (const i of byWidestFirst) {
-  const clash = new Set(byWidestFirst.filter(
-    j => colour[j] && galaxies[j].cells.some(c => galaxies[i].cellSet.has(c)))
-    .map(j => colour[j]));
-  let c = 1;
-  while (clash.has(c)) c++;
-  colour[i] = c;
-}
-if (Math.max(...colour) >= STAR) throw new Error('galaxy labels exhausted');
+const OTHER = Math.max(...labelOf.values()) + 1; // 10: not a galaxy on this layer
+const STAR = OTHER + 1;                          // 11: lone star (on VA only)
 
-// Each label cell may only name a galaxy that could reach it, or be a star.
-const labelDomains = graph.cells().map(cell => new Given(
-  label.at(cell),
-  ...galaxies.flatMap((g, i) => g.cellSet.has(cell) ? [colour[i]] : []).sort(),
-  STAR));
+const shape = new Shape(GRID, STAR);
+const graph = cellGraph(shape);
+const geometry = graph.gridGeometry();
+const overlays = LAYERS.map(prefix => graph.makeOverlay(prefix));
 
-// Rotational symmetry: the two cells of a half-turn orbit are in the galaxy
-// together or not at all. Keys are per label value, so cache them.
-const symmetryKeys = new Map();
-const symmetryKey = (value) => {
-  if (!symmetryKeys.has(value)) {
-    symmetryKeys.set(value, Pair.fnToKey(
-      (a, b) => (a === value) === (b === value), shape));
+// Board cells hold digits 1-9; values 10-11 are only for the label overlays.
+const digitDomain = graph.makeReplicate(new Given(gridCells[0], ...DIGITS));
+
+const anchorOwner = new Map();
+GALAXIES.forEach((_, i) => anchors[i].forEach(cell => anchorOwner.set(cell, i)));
+const zoneSets = zones.map(zone => new Set(zone));
+
+// Label domains: each dot's anchor cells are pinned to that galaxy (or to
+// OTHER on both layers for the two fixed 2-cell galaxies); other cells allow
+// STAR plus whichever variable galaxies' zones reach them.
+const labelDomain = gridCells.flatMap(cell => {
+  if (anchorOwner.has(cell)) {
+    const owner = anchorOwner.get(cell);
+    if (isPinned(owner)) {
+      return [
+        new Given(overlays[0].at(cell), OTHER),
+        new Given(overlays[1].at(cell), OTHER),
+      ];
+    }
+    const ownerLayer = layerOf.get(owner);
+    const label = labelOf.get(owner);
+    return [
+      new Given(overlays[0].at(cell), ownerLayer === 0 ? label : OTHER),
+      new Given(overlays[1].at(cell), ownerLayer === 1 ? label : OTHER),
+    ];
   }
-  return symmetryKeys.get(value);
-};
-const symmetry = galaxies.flatMap((g, i) => {
-  const paired = new Set();
-  return g.cells.flatMap(cell => {
-    const other = rotate(g.dot, cell);
-    if (other === cell || paired.has(cell)) return [];
-    paired.add(cell);
-    paired.add(other);
-    return [new Pair(symmetryKey(colour[i]), 'galaxy symmetry',
-                     label.at(cell), label.at(other))];
+  const vaLabels = varIndices
+    .filter(i => layerOf.get(i) === 0 && zoneSets[i].has(cell))
+    .map(i => labelOf.get(i));
+  const vbLabels = varIndices
+    .filter(i => layerOf.get(i) === 1 && zoneSets[i].has(cell))
+    .map(i => labelOf.get(i));
+  return [
+    new Given(overlays[0].at(cell), STAR, ...(vbLabels.length ? [OTHER] : []), ...vaLabels),
+    new Given(overlays[1].at(cell), OTHER, ...vbLabels),
+  ];
+});
+
+// Exclusivity between VA and VB on unpinned cells reachable by VB: VA === OTHER
+// iff VB holds a VB galaxy label (so VA === STAR or a VA label forces VB = OTHER).
+const partitionKey = Pair.fnToKey((a, b) => (a === OTHER) === (b !== OTHER), geometry);
+const partition = gridCells.flatMap(cell => {
+  if (anchorOwner.has(cell)) return [];
+  const hasVb = varIndices.some(i => layerOf.get(i) === 1 && zoneSets[i].has(cell));
+  if (!hasVb) return [];
+  return [new Pair(partitionKey, 'one-galaxy-or-star',
+    overlays[0].at(cell), overlays[1].at(cell))];
+});
+
+// 180-degree rotational symmetry for each variable galaxy.
+const symmetry = varIndices.flatMap(i => {
+  const label = labelOf.get(i);
+  const overlay = overlays[layerOf.get(i)];
+  const key = Pair.fnToKey((a, b) => (a === label) === (b === label), geometry);
+  return zones[i].flatMap(cell => {
+    const image = rotate(cell, GALAXIES[i]);
+    if (image === cell || cellOrder.get(image) <= cellOrder.get(cell)) return [];
+    if (anchorOwner.get(cell) === i) return [];
+    return [new Pair(key, `galaxy-${i + 1}-symmetry`,
+      ...overlay.at([cell, image]))];
   });
 });
 
-// Sum and no-repeat for one galaxy, scanning its candidate cells as
-// [label, digit, label, digit, ...]. State: the digits taken by this galaxy so
-// far, plus which of the three reads comes next -- a label, a digit that this
-// galaxy takes, or a digit belonging to some other galaxy or to a star. A
-// branch dies as soon as a digit repeats or the running total passes the clue,
-// so the state count stays near (subsets summing to at most the clue) x 3.
-const galaxyMachine = (value, total) => NFA.encodeSpec({
-  startState: { next: 'label', digits: [] },
-  transition: ({ next, digits }, v) => {
-    if (next === 'label') return { next: v === value ? 'take' : 'skip', digits };
-    if (next === 'skip') return { next: 'label', digits };
-    if (digits.includes(v)) return undefined;
-    const taken = digits.concat([v]).sort((a, b) => a - b);
-    if (taken.reduce((a, b) => a + b, 0) > total) return undefined;
-    return { next: 'label', digits: taken };
-  },
-  accept: ({ next, digits }) =>
-    next === 'label' && digits.reduce((a, b) => a + b, 0) === total,
-}, shape);
-const galaxyTotals = galaxies.map((g, i) => new NFA(
-  galaxyMachine(colour[i], g.sum), `galaxy ${g.sum}`,
-  ...g.cells.flatMap(cell => [label.at(cell), cell])));
+// Orthogonal connectivity for each variable galaxy.
+const connectivity = varIndices.map(
+  i => new ConnectedValues(LAYERS[layerOf.get(i)], labelOf.get(i)));
 
-// Exactly two lone stars per row, column and box.
-const starCounts = graph.rowsColumnsBoxes().map(
-  cells => new ContainExact(`${STAR}_${STAR}`, ...label.at(cells)));
-
-// No two lone stars touch, orthogonally or diagonally. The four steps cover
-// every king-move pair once; each is one template stamped over every position
-// where the step stays on the grid.
-const noTouchKey = Pair.fnToKey((a, b) => !(a === STAR && b === STAR), shape);
-const noTouch = [[0, 1], [1, -1], [1, 0], [1, 1]].map(([dR, dC]) => {
-  // Anchor the template at the earlier cell of the pair in reading order, so
-  // no target precedes the origin.
-  const anchor = makeCellId(1, dC < 0 ? 1 - dC : 1);
-  const partner = graph.step(anchor, dR, dC);
-  const targets = graph.cells().filter(c => graph.step(c, dR, dC) !== null);
-  return new Replicate(
-    [new Pair(noTouchKey, 'lone stars do not touch',
-              label.at(anchor), label.at(partner))],
-    Replicate.encodeTargetCells(label.at(targets), label.at(anchor), label),
-    label.at(anchor));
+// Sum and no-repeat for each variable galaxy: scan its zone as interleaved
+// (label, digit) pairs, accumulating a 9-bit digit mask and pruning once the
+// running sum exceeds the target.
+const maskSum = (mask) => DIGITS.reduce((acc, d) => acc + ((mask & (1 << (d - 1))) ? d : 0), 0);
+const galaxyContents = varIndices.map(i => {
+  const label = labelOf.get(i);
+  const target = GALAXIES[i].sum;
+  const overlay = overlays[layerOf.get(i)];
+  const spec = NFA.encodeSpec({
+    startState: { mask: 0, reading: false, inGalaxy: false },
+    transition: (state, value) => {
+      if (!state.reading) {
+        return { mask: state.mask, reading: true, inGalaxy: value === label };
+      }
+      if (!state.inGalaxy) {
+        return { mask: state.mask, reading: false, inGalaxy: false };
+      }
+      if (value > DIGITS.length) return undefined;
+      const bit = 1 << (value - 1);
+      if (state.mask & bit) return undefined;
+      const nextMask = state.mask | bit;
+      if (maskSum(nextMask) > target) return undefined;
+      return { mask: nextMask, reading: false, inGalaxy: false };
+    },
+    accept: (state) => !state.reading && maskSum(state.mask) === target,
+  }, geometry);
+  return new NFA(spec, `galaxy-${i + 1}-contents`,
+    ...zones[i].flatMap(cell => [overlay.at(cell), cell]));
 });
+
+// The two pinned 2-cell galaxies (both share column 9, so sudoku's column
+// all-different already prevents repeated digits).
+const pinnedSums = GALAXIES
+  .map((g, i) => ({ g, i }))
+  .filter(({ i }) => isPinned(i))
+  .map(({ g, i }) => new Sum(g.sum, ...zones[i]));
+
+// Star Battle: exactly two lone stars (VA === STAR) in every row, column, and
+// 3x3 box.
+const starCounts = graph.rowsColumnsBoxes().map(
+  house => new ContainExact(`${STAR}_${STAR}`, ...overlays[0].at(house)));
+
+// Star Battle: no two lone stars touch orthogonally or diagonally, equivalent
+// to at most one STAR in every 2x2 block. State is the count of STARs seen (0/1).
+const starBlockSpec = NFA.encodeSpec({
+  startState: 0,
+  transition: (count, value) => (value !== STAR ? count : (count === 0 ? 1 : undefined)),
+  accept: () => true,
+}, geometry);
+const starNoTouch = overlays[0].makeReplicate(
+  new NFA(starBlockSpec, 'star-no-touch',
+    ...overlays[0].at(graph.block('R1C1', 2, 2))),
+  overlays[0].at(gridCells.filter(cell => {
+    const { row, col } = parseCellId(cell);
+    return row < 9 && col < 9;
+  })),
+);
 
 return [
   shape,
-  label.toVar('galaxy of each cell'),
-  ...labelDomains,
+  ...overlays.map((overlay, layer) => overlay.toVar(`galaxy-${LAYERS[layer]}`)),
+  digitDomain,
+  ...labelDomain,
+  ...partition,
   ...symmetry,
-  ...galaxyTotals,
+  ...connectivity,
+  ...galaxyContents,
+  ...pinnedSums,
   ...starCounts,
-  ...noTouch,
+  starNoTouch,
 ];

@@ -3,68 +3,137 @@
 // Video: https://www.youtube.com/watch?v=cooEIfavSks
 // Source: https://cracking-the-cryptic.web.app/sudoku/TdnQtbGqqL
 
-// The puzzle is published with no written rules; the clue meanings below are
-// read off the drawing. Encoded here:
+// Normal 9x9 sudoku (standard rows, columns, and 3x3 boxes).
 //
-// - Normal Sudoku, standard 3x3 boxes, two given digits.
-// - Sandwich: a number outside the grid gives the sum of the digits strictly
-//   between the 1 and the 9 of the row or column it labels.
-// - Arrow: the digits along a shaft sum to the digit in the bulb cell.
-//
-// Four of the numbers outside the grid sit in circles at the tail of an arrow
-// running into the grid. They are read as sandwich totals rather than as shaft
-// sums, because no sum reading survives the arithmetic: the circle carrying 21
-// has an arrow covering only R1C4 and R2C4, two cells of one column and so at
-// most 9 + 8 = 17, and continuing that shaft to the grid edge instead makes it
-// the whole of column 4, a constant 45.
-//
-// Not encoded:
-//
-// - The circled 23 above C3 and the circled 32 beside R4. The arrow attached
-//   to each bends out of a single row or column part-way along -- down C3 then
-//   left along R5, and down the R5C1-R6C2-R7C3 diagonal then right along R7 --
-//   so the line each total labels could be the circle's own lane or the bent
-//   path, and nothing drawn chooses between them.
-// - The two empty circles outside the grid, above C6 and above C9: they carry
-//   no number, so no total is given for their lines.
-// - Whatever the six arrows entering the grid from the margin restrict beyond
-//   naming the line their circle's total labels.
+// Rules (no embedded rules prose in source; video description calls it "An
+// Arrow Sandwich Sudoku, which will definitely need you to think outside the
+// box!"):
+// - Sandwich: each cell in the top/left outside margin holds the sum of the
+//   digits strictly between 1 and 9 in that column/row (0..35). Four printed
+//   0s force the sandwich reading; the 10 printed margin numbers fix those
+//   rows/columns' sandwich sums.
+// - Arrows: all 9 grey-bordered circles with grey shafts obey standard arrow
+//   rules -- the value in the circle equals the sum of the values along its
+//   shaft (repeats allowed). Six arrows start in outside margin cells, where
+//   each margin cell's value is its line's sandwich sum:
+//   * 4 start at numbered margin circles (12, 23, 32, 21), with the 21 arrow
+//     drawn horizontally through the centre of the blank margin cell above C4
+//     before entering R1C4-R2C4 (so sandwich(C4) + R1C4 + R2C4 = 21; without
+//     that margin cell R1C4 + R2C4 <= 17 < 21 is impossible).
+//   * 2 start at blank margin circles above C6 and C9, equating each column's
+//     sandwich sum to its two-cell arrow shaft.
+//   * 3 start at blank in-grid circles (R9C1, R7C9, R6C6).
 
-const graph = cellGraph('9x9');
-const geometry = cellGeometry('9x9');
+const shape = new Shape('9x9');
+const graph = cellGraph(shape);
+const geometry = graph.gridGeometry();
 
-// Totals transcribed from the numbers drawn outside the grid. Row 1 carries
-// the circled 12, whose circle is drawn beside row 1 and whose arrow runs
-// along row 1, so both candidate lines for it are row 1; the rest are printed
-// plainly beside the row or column they label.
-const rowTotals = [[1, 12], [2, 23], [6, 0], [7, 3], [9, 0]];
-const colTotals = [[2, 0], [8, 0]];
+// Given digits from the source grid cells.
+const givens = [
+  new Given('R7C7', 8),
+  new Given('R8C1', 4),
+];
 
-// Arrows drawn with their bulb circle on a grid cell, bulb first.
-const arrows = [
+// Printed outside sandwich clues (6 plain margin numbers + 4 numbered margin
+// arrow circles), from the drawn top/left margin overlays.
+const rowSandwiches = [
+  [1, 12],
+  [2, 23],
+  [4, 32],
+  [6, 0],
+  [7, 3],
+  [9, 0],
+].map(([r, total]) => Sandwich.fromCells(total, graph.row(r), geometry));
+
+const colSandwiches = [
+  [2, 0],
+  [3, 23],
+  [5, 21],
+  [8, 0],
+].map(([c, total]) => Sandwich.fromCells(total, graph.column(c), geometry));
+
+// Three in-grid arrows, from the drawn in-grid circle overlays and arrow paths
+// (bulb cell first, then shaft cells).
+const inGridArrows = [
   ['R9C1', 'R9C2', 'R9C3'],
   ['R7C9', 'R8C9', 'R8C8'],
   ['R6C6', 'R7C6', 'R8C6', 'R8C5'],
+].map(cells => new Arrow(...cells));
+
+// Three outside-bulb arrows whose bulb holds a fixed printed sandwich total
+// and whose shaft lies wholly inside the grid (from the drawn margin circles
+// and arrow paths; Sum allows repeats along arrows).
+const fixedOutsideArrows = [
+  new Sum(12, 'R1C1', 'R1C2'),
+  new Sum(23, 'R1C3', 'R2C3', 'R3C3', 'R4C3', 'R5C3', 'R5C2'),
+  new Sum(32, 'R5C1', 'R6C2', 'R7C3', 'R7C4'),
+];
+
+// Outside arrow from the 21 bulb above C5, drawn through the blank margin cell
+// above C4 into R1C4-R2C4: sandwich(C4) + R1C4 + R2C4 = 21.
+// Scans column 4 top-to-bottom. State {step, phase, total}:
+// - step (0, 1, or 2): counts the first two cells (R1C4, R2C4), adding each
+//   cell's digit once for its arrow-shaft role (clamped at 2 thereafter).
+// - phase ('before' | 'between' | 'after'): tracks the 1..9 sandwich span,
+//   adding digits strictly between 1 and 9 for the margin-cell sandwich role
+//   (so if R2C4 lies between 1 and 9, it contributes to both shaft and sum).
+// - total: running combined sum, pruned immediately when > target.
+const sandwichPlusTop2Spec = (target) => NFA.encodeSpec({
+  startState: { step: 0, phase: 'before', total: 0 },
+  transition: (state, value) => {
+    const shaftAdd = state.step < 2 ? value : 0;
+    let nextPhase = state.phase;
+    let sandAdd = 0;
+    if (state.phase === 'before') {
+      if (value === 1 || value === 9) nextPhase = 'between';
+    } else if (state.phase === 'between') {
+      if (value === 1 || value === 9) nextPhase = 'after';
+      else sandAdd = value;
+    }
+    const nextTotal = state.total + shaftAdd + sandAdd;
+    if (nextTotal > target) return undefined;
+    return { step: Math.min(state.step + 1, 2), phase: nextPhase, total: nextTotal };
+  },
+  accept: state => state.step === 2 && state.phase === 'after' && state.total === target,
+}, shape);
+
+// Outside arrows from the blank margin circles above C6 and C9 into their top
+// two column cells: sandwich(col) = R1C# + R2C#, i.e. sandwich - top2 = 0.
+// Scans the column top-to-bottom. State {step, phase, diff}:
+// - step (0, 1, or 2): subtracts the first two cells (shaft) from diff.
+// - phase ('before' | 'between' | 'after'): adds digits strictly between 1 and
+//   9 to diff. Once step >= 2, diff is non-decreasing, so diff > 0 is pruned.
+const sandwichEqTop2Spec = NFA.encodeSpec({
+  startState: { step: 0, phase: 'before', diff: 0 },
+  transition: (state, value) => {
+    const shaftSub = state.step < 2 ? value : 0;
+    let nextPhase = state.phase;
+    let sandAdd = 0;
+    if (state.phase === 'before') {
+      if (value === 1 || value === 9) nextPhase = 'between';
+    } else if (state.phase === 'between') {
+      if (value === 1 || value === 9) nextPhase = 'after';
+      else sandAdd = value;
+    }
+    const nextDiff = state.diff - shaftSub + sandAdd;
+    if (nextDiff > 0) return undefined;
+    return { step: Math.min(state.step + 1, 2), phase: nextPhase, diff: nextDiff };
+  },
+  accept: state => state.step === 2 && state.phase === 'after' && state.diff === 0,
+}, shape);
+
+const marginSandwichArrows = [
+  new NFA(sandwichPlusTop2Spec(21), 'C4 sandwich + R1C4 + R2C4 = 21', ...graph.column(4)),
+  new NFA(sandwichEqTop2Spec, 'C6 sandwich = R1C6 + R2C6', ...graph.column(6)),
+  new NFA(sandwichEqTop2Spec, 'C9 sandwich = R1C9 + R2C9', ...graph.column(9)),
 ];
 
 return [
-  new Shape('9x9'),
-
-  new Given('R7C7', 8),
-  new Given('R8C1', 4),
-
-  ...rowTotals.map(
-    ([row, total]) => Sandwich.fromCells(total, graph.row(row), geometry)),
-  ...colTotals.map(
-    ([col, total]) => Sandwich.fromCells(total, graph.column(col), geometry)),
-
-  // The circled 21 is centred above C5, while its arrow travels left through
-  // the margin and then down column 4: the total labels one of those two
-  // columns, and the drawing does not say which.
-  new Or([
-    Sandwich.fromCells(21, graph.column(4), geometry),
-    Sandwich.fromCells(21, graph.column(5), geometry),
-  ]),
-
-  ...arrows.map(cells => new Arrow(...cells)),
+  shape,
+  ...givens,
+  ...rowSandwiches,
+  ...colSandwiches,
+  ...inGridArrows,
+  ...fixedOutsideArrows,
+  ...marginSandwichArrows,
 ];

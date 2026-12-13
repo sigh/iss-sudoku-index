@@ -1,51 +1,92 @@
 // Title: Even Odd Skyscraper Sudoku
-// Author: Rishi Puri
+// Author: Rishi Puri ("The Wizard")
 // Video: https://www.youtube.com/watch?v=1AxVH20xhH4
 // Source: https://cracking-the-cryptic.web.app/sudoku/fJbnN63gBJ
 
-// Normal sudoku: digits 1-9 once each in every row, column and 3x3 box
-// (standard-aligned boxes; the payload's own region list is nine plain
-// 3x3 blocks, so no explicit Regions constraint is needed).
-//
-// Each number also represents a skyscraper height, and digits printed
-// outside the grid count the skyscrapers visible from that direction --
-// omitted below: no such digits are present anywhere in this puzzle's
-// border margin (checked on all four sides), so no clue values exist to
-// encode.
-//
-// Shaded cells hold only even digits; unshaded cells hold only odd digits.
-// A parity clue has no dedicated class, so each cell's domain is restricted
-// directly via a multi-value Given (a candidate-restricting Given, not a
-// fixed value). Shaded/unshaded partition transcribed from the payload's
-// #CFCFCF underlays inside the 9x9 board (36 shaded, 4 per row/column/box;
-// the remaining 45 cells are unshaded).
+// Rules (from the video's rules panel; the four solid-black frame corners are decorative):
+// - Normal 9x9 sudoku rules apply.
+// - Each digit represents the height of a skyscraper; the 36 border cells outside the 9x9 grid
+//   indicate the number of skyscrapers seen from that direction.
+// - Shaded cells contain only even digits (2, 4, 6, 8); unshaded cells contain only odd digits
+//   (1, 3, 5, 7, 9). This applies both inside the 9x9 grid and on the 36-cell border ring.
 
-const givens = [
-  new Given('R4C6', 9),
-  new Given('R5C5', 5),
-  new Given('R6C4', 6),
-];
+const shape = new Shape('9x9');
+const graph = cellGraph(shape);
 
-const shadedEven = [
-  'R1C1', 'R1C3', 'R1C5', 'R1C6', 'R2C5', 'R2C7', 'R2C8', 'R2C9',
-  'R3C1', 'R3C3', 'R3C5', 'R3C8', 'R4C4', 'R4C7', 'R4C8', 'R4C9',
-  'R5C2', 'R5C4', 'R5C6', 'R5C8', 'R6C1', 'R6C2', 'R6C3', 'R6C4',
-  'R7C2', 'R7C3', 'R7C7', 'R7C9', 'R8C1', 'R8C4', 'R8C5', 'R8C6',
+// 3 anti-diagonal givens drawn inside the 9x9 active grid (canvas R5C7, R6C6, R7C5).
+const givenValues = new Map([
+  ['R4C6', 9],
+  ['R5C5', 5],
+  ['R6C4', 6],
+]);
+
+// 36 interior grey (#cfcfcf) 1x1 underlays inside the 9x9 active grid.
+const shadedInterior = new Set([
+  'R1C1', 'R1C3', 'R1C5', 'R1C6',
+  'R2C5', 'R2C7', 'R2C8', 'R2C9',
+  'R3C1', 'R3C3', 'R3C5', 'R3C8',
+  'R4C4', 'R4C7', 'R4C8', 'R4C9',
+  'R5C2', 'R5C4', 'R5C6', 'R5C8',
+  'R6C1', 'R6C2', 'R6C3', 'R6C4',
+  'R7C2', 'R7C3', 'R7C7', 'R7C9',
+  'R8C1', 'R8C4', 'R8C5', 'R8C6',
   'R9C2', 'R9C6', 'R9C7', 'R9C9',
-].map((cell) => new Given(cell, 2, 4, 6, 8));
+]);
 
-const unshadedOdd = [
-  'R1C2', 'R1C4', 'R1C7', 'R1C8', 'R1C9', 'R2C1', 'R2C2', 'R2C3',
-  'R2C4', 'R2C6', 'R3C2', 'R3C4', 'R3C6', 'R3C7', 'R3C9', 'R4C1',
-  'R4C2', 'R4C3', 'R4C5', 'R4C6', 'R5C1', 'R5C3', 'R5C5', 'R5C7',
-  'R5C9', 'R6C5', 'R6C6', 'R6C7', 'R6C8', 'R6C9', 'R7C1', 'R7C4',
-  'R7C5', 'R7C6', 'R7C8', 'R8C2', 'R8C3', 'R8C7', 'R8C8', 'R8C9',
-  'R9C1', 'R9C3', 'R9C4', 'R9C5', 'R9C8',
-].map((cell) => new Given(cell, 1, 3, 5, 7, 9));
+// Border ring shading from the 16 border #cfcfcf underlays:
+// rows 2, 4, 6, 8 are shaded on both left and right; cols 2, 4, 6, 8 on both top and bottom.
+const shadedBorderRows = new Set([2, 4, 6, 8]);
+const shadedBorderCols = new Set([2, 4, 6, 8]);
+
+// Tracks tallest skyscraper seen so far (max, 0..9) and running visibility count mod 2 (parity, 0..1).
+// Accepts iff the total visible skyscraper count has targetParity (0 = even, 1 = odd).
+const skyscraperParitySpec = (targetParity) => NFA.encodeSpec({
+  startState: { max: 0, parity: 0 },
+  transition: ({ max, parity }, value) => (
+    value > max
+      ? { max: value, parity: parity ^ 1 }
+      : { max, parity }
+  ),
+  accept: ({ parity }) => parity === targetParity,
+}, shape);
+
+const evenSkyscraper = skyscraperParitySpec(0);
+const oddSkyscraper = skyscraperParitySpec(1);
+
+const givens = [...givenValues.entries()].map(([cell, value]) => new Given(cell, value));
+
+const interiorParity = graph.cells()
+  .filter((cell) => !givenValues.has(cell))
+  .map((cell) => (
+    shadedInterior.has(cell)
+      ? new Given(cell, 2, 4, 6, 8)
+      : new Given(cell, 1, 3, 5, 7, 9)
+  ));
+
+const rowSkyscrapers = Array.from({ length: 9 }, (_, i) => i + 1).flatMap((r) => {
+  const cells = Array.from({ length: 9 }, (_, j) => makeCellId(r, j + 1));
+  const spec = shadedBorderRows.has(r) ? evenSkyscraper : oddSkyscraper;
+  const label = shadedBorderRows.has(r) ? 'evenSkyscraper' : 'oddSkyscraper';
+  return [
+    new NFA(spec, label, cells),
+    new NFA(spec, label, [...cells].reverse()),
+  ];
+});
+
+const colSkyscrapers = Array.from({ length: 9 }, (_, i) => i + 1).flatMap((c) => {
+  const cells = Array.from({ length: 9 }, (_, j) => makeCellId(j + 1, c));
+  const spec = shadedBorderCols.has(c) ? evenSkyscraper : oddSkyscraper;
+  const label = shadedBorderCols.has(c) ? 'evenSkyscraper' : 'oddSkyscraper';
+  return [
+    new NFA(spec, label, cells),
+    new NFA(spec, label, [...cells].reverse()),
+  ];
+});
 
 return [
-  new Shape('9x9'),
+  shape,
   ...givens,
-  ...shadedEven,
-  ...unshadedOdd,
+  ...interiorParity,
+  ...rowSkyscrapers,
+  ...colSkyscrapers,
 ];

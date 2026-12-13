@@ -6,61 +6,65 @@
 // Rules:
 // - Normal 6x6 sudoku rules apply.
 // - Each digit in a circle indicates how many times that digit appears in a
-//   circle in the puzzle.
-// - Digits strictly never appear more than once in a cage.
-// - Cells separated by an X sum to 10. Not all possible Xs are given.
-// - Grey lines are palindromes, i.e. digits equidistant from a grey line's
-//   centre are always the same.
-// - Those are all the rules. Do not forget any of them.
-//
-// The closing sentence closes the list, so no drawn shape carries a meaning
-// beyond the four clue types named above. Three drawn things therefore get the
-// plain reading rather than the variant their shape suggests:
-//   * the "16" printed at the cage's top-left corner is not a cage total --
-//     the cage rule states only the no-repeat clause, and no rule mentions
-//     cage sums, so the cage is all-different and nothing more;
-//   * "each digit in a circle" is unqualified, so it covers every drawn
-//     circle, including the ones whose placement would elsewhere read as a
-//     quadruple (shared corner of R2C3/R2C4/R3C3/R3C4), a Kropki-style edge
-//     dot (R5C6/R6C6 edge), and a thermometer bulb (R4C5);
-//   * "not all possible Xs are given" removes the usual negative constraint,
-//     so no unmarked pair is barred from summing to 10.
-// All five stated rules are encoded. The "16" is the one drawn mark no stated
-// rule reaches, so it carries nothing here.
+//   circle in the puzzle (covering all 7 drawn circles: 5 cell circles plus
+//   the printed 4 in the edge circle and 3, 4, 4, 3 in the corner circle).
+// - Digits strictly never appear more than once in a cage (the cage holds
+//   R5C1-R5C4 plus the printed digits 1 and 6 of "16" inside R5C1).
+// - Cells separated by an X sum to 10 (R4C3-R4C4). Not all possible Xs are
+//   given (at least one unmarked orthogonal pair also sums to 10).
+// - Grey lines are palindromes (both the 7-cell line and the 4-cell line).
+// - Those are all the rules.
 
-// Circles that sit over a cell: the four white cell circles, plus the grey
-// disc filling R4C5.
-const circleCells = ['R1C2', 'R3C1', 'R4C5', 'R6C4', 'R6C5'];
+const shape = new Shape('6x6');
+const graph = cellGraph(shape);
 
-// Circles that sit on an edge or a corner instead of a cell, so their digits
-// are printed rather than solved: 3,4,4,3 inside the corner circle (row-major
-// around the shared corner of R2C3/R2C4/R3C3/R3C4) and 4 inside the edge
-// circle between R5C6 and R6C6.
-const printedDigits = [3, 4, 4, 3, 4];
+// Cell circles: white grey-bordered circles at R1C2 and R6C5, white
+// black-bordered circles at R3C1 and R6C4, and grey filled circle at R4C5.
+const cellCircles = ['R1C2', 'R3C1', 'R4C5', 'R6C4', 'R6C5'];
 
-// CountingCircles counts over cells, so each printed digit needs a cell to
-// live in: a fixed Var pinned by a Given, joined to the same circle group.
-const printed = new Var('Q', 'printed circle digits', printedDigits.length);
-const printedCells = printedDigits.map((_, i) => printed.cell(i + 1));
+// Printed digits inside the corner circle at (R2C3,R2C4,R3C3,R3C4) and the
+// black edge circle at (R5C6,R6C6).
+const printedCircleValues = [3, 4, 4, 3, 4];
+const printedCircles = new Var('C', 'printed circle digits', printedCircleValues.length);
 
-// Both grey strokes, read off their waypoints. The second path is drawn twice
-// (a thin #aaaf stroke over a thick #ccc one) and is encoded once.
-const palindromes = [
+// Dashed cage in Row 5 with printed "16" in the top-left of R5C1.
+const cageCells = ['R5C1', 'R5C2', 'R5C3', 'R5C4'];
+const printedCageValues = [1, 6];
+const printedCage = new Var('K', 'printed cage digits', printedCageValues.length);
+
+// Grey X formed by crossed 45/315-degree bars on the R4C3/R4C4 border.
+const xEdge = ['R4C3', 'R4C4'];
+const unmarkedAdjPairs = graph.cells().flatMap((a) =>
+  graph.neighbours(a)
+    .filter((b) => a < b && !(a === xEdge[0] && b === xEdge[1]))
+    .map((b) => [a, b]),
+);
+
+// Grey lines: thin #aaaf 7-cell line and overlaid #aaaf/#cccf 4-cell line.
+const greyLines = [
   ['R6C5', 'R5C5', 'R4C4', 'R4C3', 'R3C2', 'R2C2', 'R1C2'],
   ['R4C5', 'R3C5', 'R2C6', 'R1C6'],
 ];
 
 return [
-  new Shape('6x6'),
+  shape,
+  printedCircles,
+  printedCage,
 
-  printed,
-  ...printedDigits.map((digit, i) => new Given(printedCells[i], digit)),
-  new CountingCircles(...circleCells, ...printedCells),
+  // Pin auxiliary Vars to the printed circle and cage digits.
+  ...printedCircles.cells().map((c, i) => new Given(c, printedCircleValues[i])),
+  ...printedCage.cells().map((c, i) => new Given(c, printedCageValues[i])),
 
-  new AllDifferent('R5C1', 'R5C2', 'R5C3', 'R5C4'),
+  // Counting circles across all 10 digits inside drawn circles.
+  new CountingCircles(...cellCircles, ...printedCircles.cells()),
 
-  ...palindromes.map(cells => new Palindrome(...cells)),
+  // Cage strict no-repeat including printed "1" and "6".
+  new AllDifferent(...cageCells, ...printedCage.cells()),
 
-  // The one X, drawn as two crossed grey bars on the R4C3/R4C4 edge.
-  new X('R4C3', 'R4C4'),
+  // Given X and literal "Not all possible Xs are given" existential clause.
+  new X(...xEdge),
+  new Or(unmarkedAdjPairs.map(([a, b]) => new X(a, b))),
+
+  // Grey palindrome lines.
+  ...greyLines.map((line) => new Palindrome(...line)),
 ];

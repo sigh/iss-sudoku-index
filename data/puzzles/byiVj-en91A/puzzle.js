@@ -3,331 +3,346 @@
 // Video: https://www.youtube.com/watch?v=byiVj-en91A
 // Source: https://sudokupad.app/xpkfq77yk0
 
-// The grid is a dinosaur silhouette cut out of a 10x11 canvas: 64 cells are
-// playable, the other 46 are outside the drawn shape and hold no digit. No
-// Sudoku layer applies to the playable cells either, so the board is Raw.
-//
-// Rules encoded:
-//  * Fillomino: divide the playable cells into orthogonally connected
-//    regions and fill every cell with a digit equal to its own region's
-//    size; two regions of the same size never share a border (diagonal
-//    contact is allowed). The stated "maximum size of 9 cells" falls out of
-//    the board's own 1-9 alphabet: a region of size 10+ would need a digit
-//    the board cannot hold.
-//  * Dark green line: adjacent digits along the line differ by exactly 5.
-//  * White dot: the two cells it sits between hold consecutive digits.
-//  * Gum cells (the eight playable cells a drawn tooth is attached to; the
-//    teeth themselves hang off the shape's edge and are not grid cells)
-//    hold eight different digits.
-//
-// Omitted:
-//  * The circled cell R2C5 ("the digit in the circle shows how many times
-//    it appears in that circle"): the payload draws one single-cell,
-//    ringless circle, so nothing local fixes what "that circle" ranges
-//    over.
+// Rules encoded (no omissions):
+// - Fillomino on the 64 green-shaded Fillominosaurus cells within the 10x11
+//   canvas: partition into orthogonally connected regions of size 1..9 so that
+//   regions of equal size do not share an orthogonal border, and fill each cell
+//   with its region's size. The 46 outside cells are not part of the Fillomino.
+// - Thick black internal lines are region borders (separating distinct regions).
+// - Adjacent digits along each dark green line differ by exactly 5.
+// - Digits separated by a white dot are consecutive.
+// - The digit in the white circle shows how many times it appears in that circle.
+// - The eight "gum" cells with teeth attached all contain different digits.
 
-const ROWS = 10;
-const COLS = 11;
-const MOD_A = 11;
-const MOD_B = 13; // lcm(11, 13) = 143 > 64 playable cells, so the residue
-                   // pair below is the true distance to a region's root,
-                   // not just a cycle.
-
-// The playable columns in each row (1-indexed), read off the drawn shape.
-const PLAYABLE_COLS = {
-  1: [3, 4, 5],
-  2: [2, 3, 4, 5, 6, 7, 8, 9, 10],
-  3: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11],
-  4: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11],
-  5: [1, 2, 3],
-  6: [1, 2, 3, 4],
-  7: [1, 2, 3, 4, 5, 6],
-  8: [1, 2, 3, 4, 5, 6, 7, 8],
-  9: [1, 2, 6, 7, 8, 9, 10],
-  10: [9, 10],
-};
-const isPlayableRC = (row, col) => (PLAYABLE_COLS[row] || []).includes(col);
-
-// Widened to 0-12 so the root-row/root-column/distance overlays (up to 12)
-// fit the same value alphabet as the board; the board's own digits are
-// restricted back to 1-9 (or, off the drawn shape, pinned to 0) below.
-const shape = new Shape('10x11', '0-12', 'Raw');
+const shape = new Shape('10x11', '1-9', 'Raw');
 const graph = cellGraph(shape);
-const allCells = graph.cells();
-const isPlayableCell = cell => {
-  const { row, col } = parseCellId(cell);
-  return isPlayableRC(row, col);
-};
-const playCells = allCells.filter(isPlayableCell);
-const blankCells = allCells.filter(cell => !isPlayableCell(cell));
 
-// A region is the set of cells naming the same root, where a region's root is
-// its first cell in reading order. Four whole-grid overlays carry it:
-//   rootRow, rootCol - which cell is the root of this cell's region;
-//   d11, d13         - the cell's distance from its root, as residues mod 11
-//                       and mod 13.
-// Off-shape cells take no part in any of this; their four overlay values are
-// pinned below purely so they do not each contribute a free choice.
-const rootRow = graph.makeOverlay('VR');
-const rootCol = graph.makeOverlay('VC');
-const d11 = graph.makeOverlay('VA');
-const d13 = graph.makeOverlay('VB');
-
-const range = (lo, hi) => Array.from({ length: hi - lo + 1 }, (_, i) => lo + i);
-// Replicate a same-domain Given across many cells rather than stamping one
-// copy per cell (each group below shares one value set). A blank cell's
-// pinned value always sits inside the wider domain covering every cell, so
-// each pair below is a wide restatement over the whole grid narrowed further
-// on one side of the play/blank split, never a target list that excludes a
-// cell a narrower Given elsewhere still pins.
-const boardReplicate = (cells, values) =>
-  graph.makeReplicate(new Given(allCells[0], ...values), cells);
-const overlayReplicate = (overlay, cells, values) =>
-  overlay.makeReplicate(new Given(overlay.cells()[0], ...values), cells.map(c => overlay.at(c)));
-const domains = [
-  boardReplicate(allCells, range(0, 9)),
-  boardReplicate(playCells, range(1, 9)),
-  boardReplicate(blankCells, [0]),
-  overlayReplicate(rootRow, allCells, range(1, ROWS)),
-  overlayReplicate(rootRow, blankCells, [1]),
-  overlayReplicate(rootCol, allCells, range(1, COLS)),
-  overlayReplicate(rootCol, blankCells, [1]),
-  overlayReplicate(d11, allCells, range(0, MOD_A - 1)),
-  overlayReplicate(d11, blankCells, [0]),
-  overlayReplicate(d13, allCells, range(0, MOD_B - 1)),
-  overlayReplicate(d13, blankCells, [0]),
+// 64 Fillominosaurus cells, from the light-green 1x1 underlays inside the
+// thick black dinosaur outline (row -> sorted list of columns).
+const ACTIVE_ROWS = [
+  [1, [3, 4, 5]],
+  [2, [2, 3, 4, 5, 6, 7, 8, 9, 10]],
+  [3, [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]],
+  [4, [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]],
+  [5, [1, 2, 3]],
+  [6, [1, 2, 3, 4]],
+  [7, [1, 2, 3, 4, 5, 6]],
+  [8, [1, 2, 3, 4, 5, 6, 7, 8]],
+  [9, [1, 2, 6, 7, 8, 9, 10]],
+  [10, [9, 10]],
 ];
 
-// Reads [rootRow, rootCol, d11, d13] of one cell. The root named must not
-// come after the cell in reading order, and the cell is at distance 0
-// exactly when it is its own root.
-const rootSpecs = new Map();
-const rootSpec = (row, col) => {
-  const key = row + '_' + col;
-  if (!rootSpecs.has(key)) {
-    rootSpecs.set(key, NFA.encodeSpec({
-      startState: { phase: 0 },
-      transition: (state, value) => {
-        if (state.phase === 0) {
-          return value <= row ? { phase: 1, rowEq: value === row } : undefined;
-        }
-        if (state.phase === 1) {
-          if (state.rowEq && value > col) return undefined;
-          return { phase: 2, self: state.rowEq && value === col };
-        }
-        if (state.phase === 2) {
-          return { phase: 3, self: state.self, zero: value === 0 };
-        }
-        if (state.phase === 3) {
-          const zero = state.zero && value === 0;
-          return zero === state.self ? { phase: 4 } : undefined;
-        }
-        return undefined;
-      },
-      accept: state => state.phase === 4,
-    }, shape));
-  }
-  return rootSpecs.get(key);
-};
+const activeCoords = ACTIVE_ROWS.flatMap(([r, cols]) => cols.map(c => [r, c]));
+const activeCells = activeCoords.map(([r, c]) => makeCellId(r, c));
+const activeIndex = new Map(activeCells.map((id, i) => [id, i]));
 
-const roots = playCells.map(cell => {
-  const { row, col } = parseCellId(cell);
-  return new NFA(rootSpec(row, col), 'root is first in reading order',
-    rootRow.at(cell), rootCol.at(cell), d11.at(cell), d13.at(cell));
-});
+// Pin the 46 non-play canvas cells outside the Fillominosaurus to 1 so they add
+// no free variables to the search space.
+const outsidePins = graph.cells()
+  .filter(id => !activeIndex.has(id))
+  .map(id => new Given(id, 1));
 
-// Every cell other than a root has an orthogonal neighbour, also on the
-// drawn shape, in its own region one step nearer the root. Following such
-// neighbours changes the residue pair by one each step, so the walk cannot
-// revisit a cell within 143 steps and must reach a root: the region is
-// connected and contains the cell it names.
-const playNeighbours = cell => graph.neighbours(cell).filter(isPlayableCell);
-const stepA = Pair.fnToKey((mine, other) => other === (mine + MOD_A - 1) % MOD_A, shape);
-const stepB = Pair.fnToKey((mine, other) => other === (mine + MOD_B - 1) % MOD_B, shape);
-const descents = playCells.map(cell => new Or([
-  new And([new Given(d11.at(cell), 0), new Given(d13.at(cell), 0)]),
-  ...playNeighbours(cell).map(other => new And([
-    new SameValues(2, rootRow.at(cell), rootRow.at(other)),
-    new SameValues(2, rootCol.at(cell), rootCol.at(other)),
-    new Pair(stepA, 'one step nearer the root', d11.at(cell), d11.at(other)),
-    new Pair(stepB, 'one step nearer the root', d13.at(cell), d13.at(other)),
-  ])),
-]));
+// Internal thick black border segments between playable cells (from the two
+// thick black edge-paths).
+const WALL_PAIRS = [
+  [[6, 1], [7, 1]],
+  [[8, 2], [8, 3]],
+];
+const wallEdges = WALL_PAIRS.map(([a, b]) => [makeCellId(...a), makeCellId(...b)]);
+const wallKeySet = new Set(wallEdges.flatMap(([a, b]) => [`${a}|${b}`, `${b}|${a}`]));
 
-// Reads [d11(cell), d13(cell), cell's own digit, then rootRow and rootCol of
-// this cell and of every playable cell after it in reading order]. A cell at
-// distance 0 is a root, and exactly its digit's worth of cells name it; only
-// cells at or after it in reading order can, so `maxArea` (how many there
-// are) bounds the count. A cell at positive distance is named by nobody.
-const sizeSpecs = new Map();
-const sizeSpec = (row, col, maxArea) => {
-  const key = row + '_' + col;
-  if (!sizeSpecs.has(key)) {
-    sizeSpecs.set(key, NFA.encodeSpec({
-      startState: { phase: 'd11' },
-      transition: (state, value) => {
-        if (state.phase === 'd11') return { phase: 'd13', zero: value === 0 };
-        if (state.phase === 'd13') {
-          return state.zero && value === 0 ? { phase: 'size' } : { phase: 'skip' };
-        }
-        if (state.phase === 'skip') {
-          // Not a root: its own digit is read past, then nobody may name it.
-          return { phase: 'row', rem: 0 };
-        }
-        if (state.phase === 'size') {
-          return value <= maxArea ? { phase: 'row', rem: value } : undefined;
-        }
-        if (state.phase === 'row') {
-          return { phase: 'col', rem: state.rem, rowEq: value === row };
-        }
-        if (state.rowEq && value === col) {
-          return state.rem > 0 ? { phase: 'row', rem: state.rem - 1 } : undefined;
-        }
-        return { phase: 'row', rem: state.rem };
-      },
-      accept: state => state.phase === 'row' && state.rem === 0,
-    }, shape));
-  }
-  return sizeSpecs.get(key);
-};
-
-const sizes = playCells.map((cell, i) => {
-  const { row, col } = parseCellId(cell);
-  const later = playCells.slice(i);
-  return new NFA(sizeSpec(row, col, later.length), 'region size equals its own digit',
-    d11.at(cell), d13.at(cell), cell,
-    ...later.flatMap(other => [rootRow.at(other), rootCol.at(other)]));
-});
-
-// Reads [rootRow(a), rootRow(b), rootCol(a), rootCol(b)] and ends in a state
-// recording whether a and b are in the same region.
-const readSameRegion = (state, value) => {
-  if (state.phase === 0) return { phase: 1, mine: value };
-  if (state.phase === 1) return { phase: 2, same: value === state.mine };
-  if (state.phase === 2) return { phase: 3, same: state.same, mine: value };
-  return { phase: 4, same: state.same && value === state.mine };
-};
-
-// Reads [digit(a), digit(b), rootRow(a), rootRow(b), rootCol(a), rootCol(b)]
-// for one orthogonal edge between two playable cells: the two digits are
-// equal exactly when the two cells are in the same region. This is what
-// keeps two same-size regions from sharing a border -- equal digits on
-// either side of a border would force the same root, contradicting the
-// border.
-const numberEdgeSpec = NFA.encodeSpec({
-  startState: { phase: 0 },
-  transition: (state, value) => {
-    if (state.phase === 0) return { phase: 1, mine: value };
-    if (state.phase === 1) return { phase: 2, sameNumber: value === state.mine };
-    if (state.phase === 2) return { phase: 3, sameNumber: state.sameNumber, mine: value };
-    if (state.phase === 3) {
-      return { phase: 4, sameNumber: state.sameNumber, same: value === state.mine };
-    }
-    if (state.phase === 4) return { phase: 5, sameNumber: state.sameNumber, same: state.same, mine: value };
-    if (state.phase === 5) {
-      const sameRegion = state.same && value === state.mine;
-      return sameRegion === state.sameNumber ? { phase: 6 } : undefined;
-    }
-    return undefined;
-  },
-  accept: state => state.phase === 6,
-}, shape);
-
-// Reads [rootRow(a), rootRow(b), rootCol(a), rootCol(b), d11(a), d11(b),
-// d13(a), d13(b)]: within a region, one step changes the distance to the
-// root by -1, 0 or +1, the same amount in both residues. This is what makes
-// the residue pair the true distance rather than any descending chain.
-const distanceEdgeSpec = NFA.encodeSpec({
-  startState: { phase: 0 },
-  transition: (state, value) => {
-    if (state.phase < 4) return readSameRegion(state, value);
-    // Different regions: the four residues are unconstrained, read them past.
-    if (!state.same) {
-      return state.phase < 8 ? { phase: state.phase + 1, same: false } : undefined;
-    }
-    if (state.phase === 4) return { phase: 5, same: true, mine: value };
-    if (state.phase === 5) {
-      const delta = (value - state.mine + MOD_A) % MOD_A;
-      if (delta !== 0 && delta !== 1 && delta !== MOD_A - 1) return undefined;
-      return { phase: 6, same: true, delta: delta === MOD_A - 1 ? -1 : delta };
-    }
-    if (state.phase === 6) return { phase: 7, same: true, delta: state.delta, mine: value };
-    if (state.phase === 7) {
-      const delta = (value - state.mine + MOD_B) % MOD_B;
-      const expected = (state.delta + MOD_B) % MOD_B;
-      return delta === expected ? { phase: 8 } : undefined;
-    }
-    return undefined;
-  },
-  accept: state => state.phase === 8,
-}, shape);
-
-const edges = playCells.flatMap(cell => [[1, 0], [0, 1]].flatMap(([dRow, dCol]) => {
-  const other = graph.step(cell, dRow, dCol);
-  return (other && isPlayableCell(other)) ? [[cell, other]] : [];
-}));
-
-const edgeRules = edges.flatMap(([a, b]) => [
-  new NFA(numberEdgeSpec, 'equal digits exactly within a region',
-    a, b, rootRow.at(a), rootRow.at(b), rootCol.at(a), rootCol.at(b)),
-  new NFA(distanceEdgeSpec, 'distance changes by at most one',
-    rootRow.at(a), rootRow.at(b), rootCol.at(a), rootCol.at(b),
-    d11.at(a), d11.at(b), d13.at(a), d13.at(b)),
-]);
-
-// Cell references above column/row 9 need makeCellId (its base-17 R.C.
-// encoding), not a literal 'R_C10'-style string.
-const cellAt = (row, col) => makeCellId(row, col);
-
-// Dark green line: each pair of cells adjacent along the drawn line differs
-// by exactly 5 (provenance: the six drawn dark-green line segments).
-const diff5 = Pair.fnToKey((a, b) => Math.abs(a - b) === 5, shape);
-const GREEN_LINES = [
+// Dark green lines (from the 6 forestgreen stroke paths).
+const DARK_GREEN_LINES = [
   [[2, 4], [3, 5]],
   [[3, 3], [4, 4]],
   [[9, 1], [8, 1], [8, 2], [7, 2], [7, 3], [6, 3]],
   [[2, 3], [3, 4]],
   [[8, 7], [8, 8]],
   [[3, 2], [4, 3]],
-];
-const greenLineRules = GREEN_LINES.flatMap(chain => {
-  const ids = chain.map(([r, c]) => cellAt(r, c));
-  return ids.slice(1).map((b, i) => new Pair(diff5, 'differ by exactly 5', ids[i], b));
-});
+].map(pts => pts.map(([r, c]) => makeCellId(r, c)));
 
-// White dot: the two cells it sits between are consecutive (provenance: the
-// two edge-sized white-filled, black-bordered rounded marks drawn on the
-// grid).
-const WHITE_DOTS = [
+// White dots on horizontal borders (from the two white rounded edge overlays).
+const WHITE_DOT_PAIRS = [
   [[3, 10], [4, 10]],
   [[3, 11], [4, 11]],
-];
-const whiteDotRules = WHITE_DOTS.map(([[r1, c1], [r2, c2]]) =>
-  new WhiteDot(cellAt(r1, c1), cellAt(r2, c2)));
+].map(([a, b]) => [makeCellId(...a), makeCellId(...b)]);
 
-// Gum cells: the eight playable cells a tooth is drawn hanging off of.
-// Each tooth is an oversized rotated "V" mark whose reported centre falls
-// off the drawn shape, spanning three candidate rows at its column; in
-// every case exactly one of those rows is on the shape, which is the gum
-// cell (the tooth's other candidate rows are the open background the tooth
-// tip hangs into). All different.
+// White circle in the eye (from the white circle overlay).
+const CIRCLE_CELL = makeCellId(2, 5);
+
+// Eight "gum" cells adjacent to the 4 downward "V" teeth (R5C7..R5C10) and
+// 4 upward "^" teeth (R7C7, R7C8, R8C9, R8C10).
 const GUM_CELLS = [
-  [4, 7], [4, 8], [4, 9], [4, 10], [8, 7], [8, 8], [9, 9], [9, 10],
-].map(([r, c]) => cellAt(r, c));
-const gumAllDifferent = new AllDifferent(...GUM_CELLS);
+  [4, 7], [4, 8], [4, 9], [4, 10],
+  [8, 7], [8, 8], [9, 9], [9, 10],
+].map(([r, c]) => makeCellId(r, c));
+
+// Per-cell canonical BFS Fillomino accumulator over the 64 active cells.
+// Each active cell's reading-order index idx in 0..63 maps to 1-based base-8
+// coordinates (hi, lo) in 1..8 x 1..8 on an 8x8 auxiliary Var grid so all
+// Vars fit in 1..9:
+//   VRH: rootHi = floor(rootIdx / 8) + 1 (1..8)
+//   VRL: rootLo = (rootIdx % 8) + 1 (1..8)
+//   VD:  BFS distance from root + 1 (1 = root, up to 9 for max region size 9)
+//   VP:  canonical parent direction (1=NONE at root, 2=UP, 3=LEFT, 4=RIGHT, 5=DOWN),
+//        always choosing the first same-region neighbour at depth - 1 in UP/LEFT/RIGHT/DOWN order
+//   VS:  subtree size in the canonical BFS spanning tree (1..9; equals digit at root)
+const auxGraph = cellGraph(8, 8);
+const rootHi = auxGraph.makeOverlay('VRH');
+const rootLo = auxGraph.makeOverlay('VRL');
+const depth = auxGraph.makeOverlay('VD');
+const parent = auxGraph.makeOverlay('VP');
+const subtree = auxGraph.makeOverlay('VS');
+const rootHiCells = rootHi.cells();
+const rootLoCells = rootLo.cells();
+const depthCells = depth.cells();
+const parentCells = parent.cells();
+const subtreeCells = subtree.cells();
+
+const DIRS = [
+  { code: 2, opp: 5, dr: -1, dc: 0 },
+  { code: 3, opp: 4, dr: 0, dc: -1 },
+  { code: 4, opp: 3, dr: 0, dc: 1 },
+  { code: 5, opp: 2, dr: 1, dc: 0 },
+];
+const OPP = { 2: 5, 3: 4, 4: 3, 5: 2 };
+
+// Open-edge NFA over [d(u), d(v), rootHi(u), rootHi(v), rootLo(u), rootLo(v),
+// depth(u), depth(v)]: equal digits iff same root; same root implies BFS depths
+// differ by at most 1.
+const openEdgeSpec = NFA.encodeSpec({
+  startState: { phase: 'du' },
+  transition: (s, v) => {
+    switch (s.phase) {
+      case 'du': return { phase: 'dv', du: v };
+      case 'dv': return { phase: 'rhu', same: v === s.du };
+      case 'rhu': return { phase: 'rhv', same: s.same, rhu: v };
+      case 'rhv':
+        if (s.same) {
+          if (v !== s.rhu) return undefined;
+          return { phase: 'rlu', mode: 'eq' };
+        }
+        return { phase: 'rlu', mode: v === s.rhu ? 'neq' : 'any' };
+      case 'rlu':
+        if (s.mode === 'any') return { phase: 'rlv', mode: 'any' };
+        return { phase: 'rlv', mode: s.mode, rlu: v };
+      case 'rlv':
+        if (s.mode === 'eq') {
+          if (v !== s.rlu) return undefined;
+          return { phase: 'depu', check: true };
+        }
+        if (s.mode === 'neq' && v === s.rlu) return undefined;
+        return { phase: 'depu', check: false };
+      case 'depu': return { phase: 'depv', depu: s.check ? v : 0 };
+      case 'depv':
+        if (s.depu > 0 && Math.abs(v - s.depu) > 1) return undefined;
+        return { phase: 'done' };
+      default: return undefined;
+    }
+  },
+  accept: s => s.phase === 'done',
+}, shape);
+
+// Per-cell root/depth/parent/subtree NFA over [d, rootHi, rootLo, depth, parent,
+// subtree] for a cell at reading-order (hi, lo): root <= (hi, lo); root == (hi, lo)
+// iff depth == 1 iff parent == 1; depth <= d; subtree == d at root and
+// subtree <= d - depth + 1 otherwise.
+function makeCellRootSpec(hi, lo) {
+  return NFA.encodeSpec({
+    startState: { phase: 'd' },
+    transition: (s, v) => {
+      switch (s.phase) {
+        case 'd': return { phase: 'rh', d: v };
+        case 'rh':
+          if (v > hi) return undefined;
+          return { phase: 'rl', d: s.d, eqHi: v === hi };
+        case 'rl':
+          if (s.eqHi && v > lo) return undefined;
+          return { phase: 'dep', d: s.d, isRoot: s.eqHi && v === lo };
+        case 'dep':
+          if (s.isRoot) {
+            if (v !== 1) return undefined;
+            return { phase: 'par', isRoot: true, maxSub: s.d };
+          }
+          if (v < 2 || v > s.d) return undefined;
+          return { phase: 'par', isRoot: false, maxSub: s.d - v + 1 };
+        case 'par':
+          if (s.isRoot ? v !== 1 : v === 1) return undefined;
+          return { phase: 'sub', isRoot: s.isRoot, maxSub: s.maxSub };
+        case 'sub':
+          if (s.isRoot ? v !== s.maxSub : v > s.maxSub) return undefined;
+          return { phase: 'done' };
+        default: return undefined;
+      }
+    },
+    accept: s => s.phase === 'done',
+  }, shape);
+}
+
+// Canonical BFS parent NFA over [d(v), depth(v), parent(v), d(u0), depth(u0), ...]
+// where open neighbours are ordered by increasing direction code in `dirs`.
+// `rem` counts how many earlier neighbours must NOT be eligible parents
+// (same digit and depth - 1) before the selected parent at rem == 0 matches both.
+const parentSpecCache = new Map();
+function getParentSpec(dirs) {
+  const key = dirs.join(',');
+  if (parentSpecCache.has(key)) return parentSpecCache.get(key);
+  const spec = NFA.encodeSpec({
+    startState: { phase: 'd' },
+    transition: (s, v) => {
+      switch (s.phase) {
+        case 'd': return { phase: 'dep', dv: v };
+        case 'dep':
+          if (v === 1) return { phase: 'parRoot' };
+          if (v > s.dv) return undefined;
+          return { phase: 'par', dv: s.dv, needDep: v - 1 };
+        case 'parRoot':
+          return v === 1 ? { phase: 'done' } : undefined;
+        case 'par': {
+          const rem = dirs.indexOf(v);
+          if (rem === -1) return undefined;
+          return { phase: 'nbrD', rem, dv: s.dv, needDep: s.needDep };
+        }
+        case 'nbrD':
+          if (s.rem === 0) {
+            return v === s.dv ? { phase: 'mustDep', needDep: s.needDep } : undefined;
+          }
+          return {
+            phase: v === s.dv ? 'forbidDep' : 'skipDep',
+            rem: s.rem,
+            dv: s.dv,
+            needDep: s.needDep,
+          };
+        case 'mustDep':
+          return v === s.needDep ? { phase: 'done' } : undefined;
+        case 'forbidDep':
+          if (v === s.needDep) return undefined;
+          return { phase: 'nbrD', rem: s.rem - 1, dv: s.dv, needDep: s.needDep };
+        case 'skipDep':
+          return { phase: 'nbrD', rem: s.rem - 1, dv: s.dv, needDep: s.needDep };
+        case 'done':
+          return { phase: 'done' };
+        default: return undefined;
+      }
+    },
+    accept: s => s.phase === 'done',
+  }, shape);
+  parentSpecCache.set(key, spec);
+  return spec;
+}
+
+// Subtree-size accumulator NFA over [subtree(v), parent(u0), subtree(u0), ...]:
+// subtracts each open neighbour's subtree size iff that neighbour's parent
+// points back to v (oppDirs[idx]), accepting when remaining total reaches 0.
+const subtreeSpecCache = new Map();
+function getSubtreeSpec(dirs) {
+  const key = dirs.join(',');
+  if (subtreeSpecCache.has(key)) return subtreeSpecCache.get(key);
+  const oppDirs = dirs.map(d => OPP[d]);
+  const spec = NFA.encodeSpec({
+    startState: { phase: 'self' },
+    transition: (s, v) => {
+      switch (s.phase) {
+        case 'self': return { phase: 'par', idx: 0, rem: v - 1 };
+        case 'par':
+          if (s.idx >= oppDirs.length) return undefined;
+          if (v === oppDirs[s.idx]) {
+            if (s.rem === 0) return undefined;
+            return { phase: 'add', idx: s.idx, rem: s.rem };
+          }
+          return { phase: 'skip', idx: s.idx, rem: s.rem };
+        case 'add':
+          if (v > s.rem) return undefined;
+          return { phase: 'par', idx: s.idx + 1, rem: s.rem - v };
+        case 'skip':
+          return { phase: 'par', idx: s.idx + 1, rem: s.rem };
+        default: return undefined;
+      }
+    },
+    accept: s => s.phase === 'par' && s.idx === oppDirs.length && s.rem === 0,
+  }, shape);
+  subtreeSpecCache.set(key, spec);
+  return spec;
+}
+
+// Derive open edges between adjacent active cells (excluding thick black borders).
+const openEdges = activeCoords.flatMap(([r, c], i) => {
+  const u = activeCells[i];
+  return [[0, 1], [1, 0]].flatMap(([dr, dc]) => {
+    const v = makeCellId(r + dr, c + dc);
+    const j = activeIndex.get(v);
+    if (j === undefined || wallKeySet.has(`${u}|${v}`)) return [];
+    return [[i, j]];
+  });
+});
+
+const openEdgeConstraints = openEdges.map(([i, j]) => new NFA(
+  openEdgeSpec, 'FillominoEdge',
+  activeCells[i], activeCells[j],
+  rootHiCells[i], rootHiCells[j],
+  rootLoCells[i], rootLoCells[j],
+  depthCells[i], depthCells[j],
+));
+
+// Thick black internal borders force adjacent cells into different regions,
+// which under Fillomino's no-touching-same-size rule means different digits.
+const wallConstraints = wallEdges.map(([a, b]) => new AllDifferent(a, b));
+
+const cellFillominoConstraints = activeCoords.flatMap(([r, c], i) => {
+  const hi = Math.floor(i / 8) + 1;
+  const lo = (i % 8) + 1;
+  const u = activeCells[i];
+  const nbrs = DIRS.flatMap(dir => {
+    const v = makeCellId(r + dir.dr, c + dir.dc);
+    const j = activeIndex.get(v);
+    if (j === undefined || wallKeySet.has(`${u}|${v}`)) return [];
+    return [{ code: dir.code, j }];
+  });
+  const dirs = nbrs.map(n => n.code);
+  const hiDomain = Array.from({ length: hi }, (_, k) => k + 1);
+  return [
+    new Given(rootHiCells[i], ...hiDomain),
+    new Given(parentCells[i], 1, ...dirs),
+    new NFA(
+      makeCellRootSpec(hi, lo), 'FillominoCell',
+      activeCells[i], rootHiCells[i], rootLoCells[i],
+      depthCells[i], parentCells[i], subtreeCells[i],
+    ),
+    new NFA(
+      getParentSpec(dirs), 'FillominoParent',
+      activeCells[i], depthCells[i], parentCells[i],
+      ...nbrs.flatMap(n => [activeCells[n.j], depthCells[n.j]]),
+    ),
+    new NFA(
+      getSubtreeSpec(dirs), 'FillominoSubtree',
+      subtreeCells[i],
+      ...nbrs.flatMap(n => [parentCells[n.j], subtreeCells[n.j]]),
+    ),
+  ];
+});
+
+// Adjacent digits on dark green lines differ by exactly 5.
+const diff5Key = Pair.fnToKey((a, b) => Math.abs(a - b) === 5, shape);
+const darkGreenConstraints = DARK_GREEN_LINES.map(
+  line => new Pair(diff5Key, 'Diff5', ...line)
+);
+
+const whiteDotConstraints = WHITE_DOT_PAIRS.map(([a, b]) => new WhiteDot(a, b));
 
 return [
   shape,
-  rootRow.toVar('root row'),
-  rootCol.toVar('root column'),
-  d11.toVar('distance to root mod 11'),
-  d13.toVar('distance to root mod 13'),
-  ...domains,
-  ...roots,
-  ...descents,
-  ...sizes,
-  ...edgeRules,
-  ...greenLineRules,
-  ...whiteDotRules,
-  gumAllDifferent,
+  rootHi.toVar('RootHi'),
+  rootLo.toVar('RootLo'),
+  depth.toVar('Depth'),
+  parent.toVar('Parent'),
+  subtree.toVar('Subtree'),
+  ...outsidePins,
+  rootLo.makeReplicate(new Given(rootLoCells[0], 1, 2, 3, 4, 5, 6, 7, 8)),
+  ...wallConstraints,
+  ...openEdgeConstraints,
+  ...cellFillominoConstraints,
+  ...darkGreenConstraints,
+  ...whiteDotConstraints,
+  new CountingCircles(CIRCLE_CELL),
+  new AllDifferent(...GUM_CELLS),
 ];

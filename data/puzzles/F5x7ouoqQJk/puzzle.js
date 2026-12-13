@@ -1,53 +1,58 @@
-// Title: Sandwich Sudoku
+// Title: Key Clone Sudoku
 // Author: Marijn ten Velde
 // Video: https://www.youtube.com/watch?v=F5x7ouoqQJk
 // Source: https://cracking-the-cryptic.web.app/sudoku/fRjmFrGdjR
 
-// Normal Sudoku rules apply: each row, column and 3x3 box holds 1-9 once.
-// Every clue printed outside the grid is a Sandwich sum -- the digits lying
-// strictly between the 1 and the 9 of that row or column add to the clue.
-// The source publishes no rules text, so the clue type rests on two things:
-// the video names the Sandwich genre, and all seven clues sit above a column
-// or left of a row, which is the only placement a Sandwich clue allows.
-//
-// Deliberately not encoded: 28 cells carry a flat grey background whose
-// outline draws two keys (each a toothed blade running along one row into a
-// ring-shaped bow, the bow enclosing a single unshaded cell -- R4C7 for the
-// upper key, R7C2 for the lower). No rule anywhere in the source says what
-// those cells or those two enclosed cells do, so nothing is written for them
-// and this encoding is incomplete by exactly that much.
+// Rules (from video rules panel): Normal 9x9 sudoku; outside Sandwich clues
+// give the sum of digits strictly between 1 and 9 in their row/column; the two
+// 14-cell grey key shapes are 180-degree rotated clones containing equal digits
+// in corresponding positions (example in rules: R5C8 = R6C1). No rules omitted.
 
 const shape = new Shape('9x9');
+const geom = cellGeometry(shape);
 const graph = cellGraph(shape);
-const geometry = cellGeometry(shape);
 
+// Drawn givens from the 9x9 grid.
 const givens = [
-  new Given('R1C8', 9),
-  new Given('R2C1', 5),
-  new Given('R2C5', 8),
-  new Given('R2C7', 4),
-  new Given('R7C2', 4),
-  new Given('R9C4', 1),
-  new Given('R9C7', 6),
+  ['R1C8', 9],
+  ['R2C1', 5],
+  ['R2C5', 8],
+  ['R2C7', 4],
+  ['R7C2', 4],
+  ['R9C4', 1],
+  ['R9C7', 6],
 ];
 
-// Clue values as printed in the margin: left of rows 4, 6, 7 and 9, and above
-// columns 1, 4 and 5.
+// Drawn outside text overlays on top (columns) and left (rows).
+const colSandwiches = [
+  [1, 16],
+  [4, 27],
+  [5, 7],
+];
 const rowSandwiches = [
-  Sandwich.fromCells(28, graph.row(4), geometry),
-  Sandwich.fromCells(0, graph.row(6), geometry),
-  Sandwich.fromCells(0, graph.row(7), geometry),
-  Sandwich.fromCells(10, graph.row(9), geometry),
+  [4, 28],
+  [6, 0],
+  [7, 0],
+  [9, 10],
 ];
-const columnSandwiches = [
-  Sandwich.fromCells(16, graph.column(1), geometry),
-  Sandwich.fromCells(27, graph.column(4), geometry),
-  Sandwich.fromCells(7, graph.column(5), geometry),
+
+// Upper 14-cell grey key shape from #CFCFCF underlays; the lower grey key is
+// its exact 180-degree rotation (r, c) -> (11 - r, 9 - c), matching R5C8 = R6C1.
+const upperKey = [
+  'R3C2', 'R3C4', 'R3C6', 'R3C7', 'R3C8',
+  'R4C2', 'R4C3', 'R4C4', 'R4C5', 'R4C6', 'R4C8',
+  'R5C6', 'R5C7', 'R5C8',
 ];
+
+const clonePairs = upperKey.map((cell) => {
+  const { row, col } = parseCellId(cell);
+  return new SameValues(2, cell, makeCellId(11 - row, 9 - col));
+});
 
 return [
   shape,
-  ...givens,
-  ...rowSandwiches,
-  ...columnSandwiches,
+  ...givens.map(([cell, digit]) => new Given(cell, digit)),
+  ...colSandwiches.map(([c, total]) => Sandwich.fromCells(total, graph.column(c), geom)),
+  ...rowSandwiches.map(([r, total]) => Sandwich.fromCells(total, graph.row(r), geom)),
+  ...clonePairs,
 ];

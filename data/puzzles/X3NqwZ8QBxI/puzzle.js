@@ -1,39 +1,30 @@
-// Title: unknown
+// Title: The Magic Puzzle That Grades YOU!
 // Author: Unknown
 // Video: https://www.youtube.com/watch?v=X3NqwZ8QBxI
 // Source: https://cracking-the-cryptic.web.app/sudoku/nn468RjnbB
 
-// Normal Sudoku rules apply: 1-9 in every row, column and 3x3 box (the nine
-// drawn regions are the default boxes, so the engine's baseline covers them).
-//
-// Grey cell: "put a digit in the grey cell: 1 if you are capable, 2 if you are
-// advanced, 3 if you are expert." The shaded cell is R5C5. Which of 1, 2 or 3
-// belongs there is a claim the solver makes about the solver, so only its
-// range is encodable: it is written as a multi-value Given, and the choice
-// among the three is left unencoded.
-//
-// The source payload carries no rules text; the rules above are the video
-// description's, which links this exact source URL.
+// Rules (from the video description for this source URL):
+// - Classic 9x9 Sudoku rules apply.
+// - Grey cell (R5C5): place 1 (capable), 2 (advanced), or 3 (expert).
+//   This gives a stated choice of 3 candidate digits in R5C5.
 
-// Givens as drawn in the grid, row by row ('.' is an empty cell).
-const givenRows = [
-  '2.1.7.8..',
-  '.4.....3.',
-  '8..2....5',
-  '47..65.93',
-  '6.5......',
-  '.........',
-  '...34.6..',
-  '..47...1.',
-  '79..5...8',
-];
+// 27 given digits from the puzzle grid.
+const givens = [
+  ['R1C1', 2], ['R1C3', 1], ['R1C5', 7], ['R1C7', 8],
+  ['R2C2', 4], ['R2C8', 3],
+  ['R3C1', 8], ['R3C4', 2], ['R3C9', 5],
+  ['R4C1', 4], ['R4C2', 7], ['R4C5', 6], ['R4C6', 5], ['R4C8', 9], ['R4C9', 3],
+  ['R5C1', 6], ['R5C3', 5],
+  ['R7C4', 3], ['R7C5', 4], ['R7C7', 6],
+  ['R8C3', 4], ['R8C4', 7], ['R8C8', 1],
+  ['R9C1', 7], ['R9C2', 9], ['R9C5', 5], ['R9C9', 8],
+].map(([cell, digit]) => new Given(cell, digit));
 
-const givens = givenRows.flatMap((row, r) => [...row].flatMap(
-  (ch, c) => ch === '.' ? [] : [new Given(makeCellId(r + 1, c + 1), +ch)]));
+// Grey shaded cell at R5C5 restricted to {1, 2, 3} per the stated choice rule.
+const greyCellChoice = new Given('R5C5', 1, 2, 3);
 
 return [
   new Shape('9x9'),
   ...givens,
-  // The grey cell holds one of the three grades.
-  new Given('R5C5', 1, 2, 3),
+  greyCellChoice,
 ];

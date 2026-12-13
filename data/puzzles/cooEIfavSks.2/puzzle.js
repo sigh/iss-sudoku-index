@@ -1,85 +1,111 @@
-// Title: unknown
+// Title: A Vicious Combination
 // Author: Unknown
 // Video: https://www.youtube.com/watch?v=cooEIfavSks
 // Source: https://tinyurl.com/y7wcqvqq
 
-// The puzzle is published with no rules text; the video description calls it an
-// Arrow Sandwich Sudoku. The clue meanings below are read off the drawing.
-//
-// Encoded:
-//
-// - Normal Sudoku, standard 3x3 boxes, two given digits.
-// - Sandwich: a number printed outside the grid gives the sum of the digits
-//   strictly between the 1 and the 9 of the row or column it labels. Six such
-//   numbers stand alone in the margin; four more sit at the tail of an arrow
-//   that runs into the grid.
-// - Arrow: the digits along a shaft sum to the digit in its bulb cell. Three
-//   arrows have their bulb on a grid cell.
-//
-// The four numbers at an arrow tail are read as sandwich totals and not as
-// shaft sums, because no sum reading survives the arithmetic: the tail above
-// column 5 carries 21 while its arrow covers only R1C4 and R2C4, two cells of
-// one column and so at most 9 + 8 = 17; continuing that shaft to the grid edge
-// instead makes it the whole of column 4, a constant 45, which also kills the
-// 12 at the tail beside row 1. All four are drawn alike, so one refutation
-// settles the type.
-//
-// A number printed on the left edge labels a row and one on the top edge labels
-// a column, so for each of the four the candidate lanes are the lane it is
-// printed beside and the lane its arrow runs into. Those coincide for the 12
-// (row 1) and for the 23 (column 3); the other two are encoded as disjunctions
-// over their two candidate lanes.
-//
-// Not encoded:
-//
-// - Whatever the six arrows entering the grid from the margin restrict beyond
-//   naming the lane their number labels -- including the two whose tail carries
-//   no number at all, above column 6 (covering R1C6-R2C6) and above column 9
-//   (covering R1C9-R2C9), which give no total for any lane.
+// Rules (from video description "Arrow Sandwich Sudoku, which will definitely
+// need you to think outside the box!", drawn art, and clue arithmetic):
+// - Standard 9x9 Sudoku (1-9 in each row, column, and 3x3 box).
+// - Sandwich Sudoku: outside top/left numbers give the sum of digits strictly
+//   between 1 and 9 in that column/row (values 0..32 match sandwich bounds).
+// - Arrow Sudoku extending into the sandwich-clue margin: values along an arrow
+//   shaft sum to the value in its circle; digits may repeat on a shaft (the
+//   4-cell shaft summing to 32 exceeds 9+8+7+6 = 30). Outside margin cells
+//   touched by arrows carry that row/column's sandwich sum (the 21-arrow from
+//   top of C5 passes through top of C4 into R1C4-R2C4, where R1C4+R2C4 <= 17).
+// Omissions: none.
 
-const graph = cellGraph('9x9');
-const geometry = cellGeometry('9x9');
+const shape = new Shape('9x9');
+const geometry = cellGeometry(shape);
+const graph = cellGraph(shape);
+const rows = graph.rows();
+const cols = graph.columns();
 
-const rowSandwich =
-  (row, total) => Sandwich.fromCells(total, graph.row(row), geometry);
-const colSandwich =
-  (col, total) => Sandwich.fromCells(total, graph.column(col), geometry);
+// Drawn in-grid givens (translated from 10x10 canvas R2C2..R10C10 to 9x9 board).
+const givens = [
+  new Given('R7C7', 8),
+  new Given('R8C1', 4),
+];
 
-// Totals transcribed from the numbers drawn in the margin, as [lane, total].
-// Standing alone, beside their row or above their column.
-const plainRowTotals = [[2, 23], [6, 0], [7, 3], [9, 0]];
-const plainColTotals = [[2, 0], [8, 0]];
+// Drawn outside sandwich sums on the top (C2, C3, C5, C8) and left (R1, R2, R4, R6, R7, R9).
+const sandwiches = [
+  ...[[2, 0], [3, 23], [5, 21], [8, 0]].map(
+    ([c, sum]) => Sandwich.fromCells(sum, cols[c - 1], geometry)),
+  ...[[1, 12], [2, 23], [4, 32], [6, 0], [7, 3], [9, 0]].map(
+    ([r, sum]) => Sandwich.fromCells(sum, rows[r - 1], geometry)),
+];
 
-// Arrows drawn with their bulb circle on a grid cell, bulb first.
-const arrows = [
-  ['R9C1', 'R9C2', 'R9C3'],
-  ['R7C9', 'R8C9', 'R8C8'],
-  ['R6C6', 'R7C6', 'R8C6', 'R8C5'],
+// Drawn arrows wholly inside the 9x9 grid.
+const innerArrows = [
+  new Arrow('R9C1', 'R9C2', 'R9C3'),
+  new Arrow('R7C9', 'R8C9', 'R8C8'),
+  new Arrow('R6C6', 'R7C6', 'R8C6', 'R8C5'),
+];
+
+// Drawn arrows rooted on given outside sandwich clues with shafts inside the 9x9 grid.
+const givenBulbArrows = [
+  new Sum(23, 'R1C3', 'R2C3', 'R3C3', 'R4C3', 'R5C3', 'R5C2'),
+  new Sum(32, 'R5C1', 'R6C2', 'R7C3', 'R7C4'),
+  new Sum(12, 'R1C1', 'R1C2'),
+];
+
+// Scans a column top-to-bottom to enforce sandwich(col) + R1 + R2 === 21 for the
+// arrow from top C5 (21) through top C4 into R1C4-R2C4.
+// State: pos (0 before R1, 1 before R2, 2 after), phase (0/1/2 endpoints of {1,9} seen),
+// sum (running arrow shaft R1+R2 plus digits strictly between 1 and 9; R2 counts twice
+// when R1 is 1 or 9 and R2 is not).
+const sandwichPlusFirstTwo21 = NFA.encodeSpec({
+  startState: { pos: 0, phase: 0, sum: 0 },
+  transition: ({ pos, phase, sum }, v) => {
+    const isEnd = v === 1 || v === 9;
+    let nextPhase = phase;
+    if (isEnd) {
+      if (phase === 2) return undefined;
+      nextPhase = phase + 1;
+    }
+    let nextSum = sum;
+    if (pos < 2) nextSum += v;
+    if (phase === 1 && !isEnd) nextSum += v;
+    if (nextSum > 21) return undefined;
+    if (nextPhase === 2 && nextSum !== 21) return undefined;
+    return { pos: Math.min(pos + 1, 2), phase: nextPhase, sum: nextSum };
+  },
+  accept: ({ pos, phase, sum }) => pos === 2 && phase === 2 && sum === 21,
+}, shape);
+
+// Scans a column top-to-bottom to enforce sandwich(col) === R1 + R2 for the
+// blank-bulb arrows at top of C6 (-> R1C6-R2C6) and top of C9 (-> R1C9-R2C9).
+// State: pos (0/1/2), phase (0/1/2 endpoints of {1,9} seen), diff = sandwich - (R1 + R2).
+const sandwichEqualsFirstTwo = NFA.encodeSpec({
+  startState: { pos: 0, phase: 0, diff: 0 },
+  transition: ({ pos, phase, diff }, v) => {
+    const isEnd = v === 1 || v === 9;
+    let nextPhase = phase;
+    if (isEnd) {
+      if (phase === 2) return undefined;
+      nextPhase = phase + 1;
+    }
+    let nextDiff = diff;
+    if (pos < 2) nextDiff -= v;
+    if (phase === 1 && !isEnd) nextDiff += v;
+    if (nextDiff > 0) return undefined;
+    if (nextPhase === 2 && nextDiff !== 0) return undefined;
+    return { pos: Math.min(pos + 1, 2), phase: nextPhase, diff: nextDiff };
+  },
+  accept: ({ pos, phase, diff }) => pos === 2 && phase === 2 && diff === 0,
+}, shape);
+
+const outsideSandwichArrows = [
+  new NFA(sandwichPlusFirstTwo21, 'C4 sandwich + R1C4 + R2C4 = 21', cols[3]),
+  new NFA(sandwichEqualsFirstTwo, 'C6 sandwich = R1C6 + R2C6', cols[5]),
+  new NFA(sandwichEqualsFirstTwo, 'C9 sandwich = R1C9 + R2C9', cols[8]),
 ];
 
 return [
-  new Shape('9x9'),
-
-  new Given('R7C7', 8),
-  new Given('R8C1', 4),
-
-  ...plainRowTotals.map(([row, total]) => rowSandwich(row, total)),
-  ...plainColTotals.map(([col, total]) => colSandwich(col, total)),
-
-  // At an arrow tail, with both candidate lanes the same: the 12 is printed
-  // beside row 1 and its arrow runs along row 1 (R1C1-R1C2); the 23 is printed
-  // above column 3 and its arrow runs down column 3 (R1C3 to R5C3, then one
-  // step left to R5C2).
-  rowSandwich(1, 12),
-  colSandwich(3, 23),
-
-  // The 21 is printed above column 5, but its arrow travels one cell left
-  // through the margin before turning down into column 4 (R1C4-R2C4).
-  new Or([colSandwich(4, 21), colSandwich(5, 21)]),
-
-  // The 32 is printed beside row 4, but its arrow leaves the margin diagonally
-  // and enters the grid at R5C1 (then R6C2, R7C3, R7C4).
-  new Or([rowSandwich(4, 32), rowSandwich(5, 32)]),
-
-  ...arrows.map(cells => new Arrow(...cells)),
+  shape,
+  ...givens,
+  ...sandwiches,
+  ...innerArrows,
+  ...givenBulbArrows,
+  ...outsideSandwichArrows,
 ];

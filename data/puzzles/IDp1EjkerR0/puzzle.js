@@ -1,34 +1,28 @@
-// Title: unknown
-// Author: Unknown
+// Title: A Great Puzzle/Sudoku Mix
+// Author: Greg Rodgers Powers
 // Video: https://www.youtube.com/watch?v=IDp1EjkerR0
 // Source: https://cracking-the-cryptic.web.app/sudoku/8LdPpmbNg6
 
-// Normal sudoku rules apply. There is one snake of odd numbers in the grid,
-// whose ends are given, and another snake of even numbers. The snakes cannot
-// touch themselves or each other, even diagonally.
-//
-// The four orange cells/blue cells drawn on the board are the two snakes' ends:
-// orange R1C1 (given 9) and R6C6 (given 3) are the odd snake's ends, blue R4C4
-// (given 6) and R9C9 (given 8) are the even snake's ends.
-//
-// Omitted: the four numbers printed outside the grid (above C5 "5", above C6
-// "4", left of R5 "2", left of R8 "4"). No rules sentence mentions an outside
-// clue and nothing drawn says what they measure, so no reading of them is
-// encoded.
+// Standard 9x9 Sudoku. Two 1-cell-wide orthogonally connected snakes occupy
+// the grid: an odd-digit snake between the two orange cells (R1C1, R6C6) and
+// an even-digit snake between the two blue cells (R4C4, R9C9). Neither snake
+// may touch itself or the other snake, even diagonally. The four uncoloured
+// outside numbers (C5=5, C6=4, R5=2, R8=4) follow the classic Snake genre
+// convention (also the only outside-clue reading surviving the drawn art and
+// clue arithmetic): each counts total snake cells (odd + even) in that line.
 
-// Snake membership, one Var cell per grid cell.
-const OFF = 1;
-const ODD = 2;   // on the odd-digit snake
-const EVEN = 3;  // on the even-digit snake
+const OFF = 1;   // VS overlay value: cell is not on either snake
+const ODD = 2;   // VS overlay value: cell is on the odd-digit snake
+const EVEN = 3;  // VS overlay value: cell is on the even-digit snake
 
+const shape = new Shape('9x9');
 const graph = cellGraph('9x9');
 const geometry = graph.gridGeometry();
+const snake = graph.makeOverlay('VS');
 const gridCells = graph.cells();
 
-const snake = graph.makeOverlay('VS');
-
-// Drawn givens, read off the board row by row.
-const givens = [
+// Drawn given digits from the 9x9 board.
+const givenDigits = [
   ['R1C1', 9], ['R1C6', 8], ['R1C8', 7],
   ['R2C7', 4],
   ['R3C6', 1], ['R3C8', 5],
@@ -38,107 +32,117 @@ const givens = [
   ['R7C2', 3],
   ['R8C1', 4], ['R8C3', 5],
   ['R9C9', 8],
-].map(([cell, value]) => new Given(cell, value));
+];
 
-// Drawn snake ends: the two orange cells and the two blue cells.
+// Drawn solid-shaded 1x1 endpoint cells: orange (#EB7532) for odd, blue (#34BBE6) for even.
 const oddEnds = ['R1C1', 'R6C6'];
 const evenEnds = ['R4C4', 'R9C9'];
-const ends = new Map([
-  ...oddEnds.map(cell => [cell, ODD]),
-  ...evenEnds.map(cell => [cell, EVEN]),
-]);
+const endSet = new Set([...oddEnds, ...evenEnds]);
+
+// Drawn plain outside numbers beside columns and rows: [cells, total snake count].
+const outsideCounts = [
+  [graph.column(5), 5],
+  [graph.column(6), 4],
+  [graph.row(5), 2],
+  [graph.row(8), 4],
+];
+
+const givens = givenDigits.map(([cell, digit]) => new Given(cell, digit));
 
 const membership = [
   snake.makeReplicate(new Given(snake.cells()[0], OFF, ODD, EVEN)),
-  ...[...ends].map(([cell, value]) => new Given(snake.at(cell), value)),
+  ...snake.at(oddEnds).map(cell => new Given(cell, ODD)),
+  ...snake.at(evenEnds).map(cell => new Given(cell, EVEN)),
 ];
 
-// A snake cell's digit has the snake's parity; off-snake cells are unrestricted.
-// Reads (membership, digit) for one cell.
+// Pair predicate: OFF accepts any digit; ODD requires an odd digit; EVEN requires an even digit.
 const parityKey = Pair.fnToKey(
-  (state, digit) => (state === ODD ? digit % 2 === 1
-    : state === EVEN ? digit % 2 === 0
-      : true),
-  geometry.numValues);
-const parities = gridCells.map(
-  cell => new Pair(parityKey, 'snake-parity', snake.at(cell), cell));
+  (digit, state) => state === OFF || (state === ODD ? digit % 2 === 1 : digit % 2 === 0),
+  geometry,
+);
+const parityBindings = gridCells.map(
+  cell => new Pair(parityKey, 'parity', cell, snake.at(cell)),
+);
 
-// The snakes cannot touch each other, even diagonally: no odd-snake cell is a
-// king neighbour of an even-snake cell.
-const apartKey = Pair.fnToKey(
-  (a, b) => !((a === ODD && b === EVEN) || (a === EVEN && b === ODD)),
-  geometry.numValues);
-// Right/down/both diagonals only, so each king pair is covered once. One
-// Replicate per direction stamps the pair across every cell the step fits.
-const snakesApart = [[0, 1], [1, 0], [1, 1], [1, -1]].map(([dR, dC]) => {
-  const targets = snake.cells().filter(cell => snake.step(cell, dR, dC));
-  const origin = targets[0];   // reading-order first, so the lowest target index
-  return new Replicate(
-    [new Pair(apartKey, 'snakes-apart', origin, snake.step(origin, dR, dC))],
-    Replicate.encodeTargetCells(targets, origin, snake),
-    origin);
-});
-
-// Degree: a snake cell has exactly `target` orthogonal neighbours on the same
-// snake -- 1 at a drawn end, 2 elsewhere. Reads the cell's own membership, then
-// each orthogonal neighbour's. Off cells are unconstrained.
-const degreeMachine = target => NFA.encodeSpec({
-  startState: { own: null, count: 0 },
-  transition: ({ own, count }, state) => {
-    if (own === null) return { own: state, count: 0 };
-    if (own === OFF) return { own, count };
-    const next = count + (state === own ? 1 : 0);
-    return next > target ? undefined : { own, count: next };
+// Degree NFA: reads [self, ...orthogonal neighbours].
+// States track { phase: 'start' | 'off' | 'on', kind, count }.
+// OFF cells pass unconditionally; ON cells must match `target` same-snake
+// orthogonal neighbours (1 at endpoints, 2 at interior cells), which together
+// with ConnectedValues closes each snake into an induced simple path.
+const makeDegreeMachine = (target) => NFA.encodeSpec({
+  startState: { phase: 'start', kind: 0, count: 0 },
+  transition: ({ phase, kind, count }, v) => {
+    if (v !== OFF && v !== ODD && v !== EVEN) return undefined;
+    if (phase === 'start') {
+      return v === OFF
+        ? { phase: 'off', kind: 0, count: 0 }
+        : { phase: 'on', kind: v, count: 0 };
+    }
+    if (phase === 'off') return { phase: 'off', kind: 0, count: 0 };
+    const next = count + (v === kind ? 1 : 0);
+    return next > target ? undefined : { phase: 'on', kind, count: next };
   },
-  accept: ({ own, count }) => own === OFF || count === target,
+  accept: ({ phase, count }) => phase === 'off' || count === target,
 }, geometry.numValues);
-const degreeMachines = new Map([[1, degreeMachine(1)], [2, degreeMachine(2)]]);
+
+const endDegreeMachine = makeDegreeMachine(1);
+const bodyDegreeMachine = makeDegreeMachine(2);
+
 const degrees = gridCells.map(cell => new NFA(
-  degreeMachines.get(ends.has(cell) ? 1 : 2), 'degree',
-  ...snake.at([cell, ...graph.neighbours(cell)])));
+  endSet.has(cell) ? endDegreeMachine : bodyDegreeMachine,
+  endSet.has(cell) ? 'end-deg' : 'body-deg',
+  ...snake.at([cell, ...graph.neighbours(cell)]),
+));
 
-// A snake cannot touch itself diagonally. Two diagonally opposite cells on the
-// same snake are legal only where the snake bends through one of the other two
-// cells of their 2x2 block, so forbid a 2x2 in which one snake occupies just a
-// diagonal pair. (Reading it as "no two non-consecutive snake cells are
-// diagonally adjacent at all" leaves the snakes unable to bend, and neither
-// end pair shares a row or column, so that reading has no solution.)
-// Reads the four membership cells of a 2x2 block, left to right, top to bottom.
-const noSelfTouchMachine = NFA.encodeSpec({
-  // `block` accumulates the 2x2's membership values, and becomes null once the
-  // block has passed the check (all further symbols are absorbed).
-  startState: { block: [] },
-  transition: ({ block }, state) => {
-    if (block === null) return { block: null };
-    const next = [...block, state];
-    if (next.length < 4) return { block: next };
-    const [topLeft, topRight, bottomLeft, bottomRight] = next;
-    const bare = (a, b, c, d) =>
-      (a === ODD || a === EVEN) && a === b && c !== a && d !== a;
-    return bare(topLeft, bottomRight, topRight, bottomLeft)
-      || bare(topRight, bottomLeft, topLeft, bottomRight)
-      ? undefined : { block: null };
+// 2x2 no-touch NFA: reads [nw, ne, sw, se] of a 2x2 block in VS.
+// States accumulate the first 3 values (`phase: 'read'`), then transition to
+// `phase: 'done'` on the 4th iff:
+//   (1) ODD and EVEN do not both appear (covers all orthogonal and diagonal
+//       inter-snake adjacencies across the 9x9 grid), and
+//   (2) neither snake occupies a diagonal pair without one of the other two
+//       cells of the 2x2 (forbids diagonal self-touch while allowing L-turns).
+const noTouch2x2Machine = NFA.encodeSpec({
+  startState: { phase: 'read', vals: [] },
+  transition: ({ phase, vals }, v) => {
+    if (phase === 'done') return { phase: 'done', vals: [] };
+    if (v !== OFF && v !== ODD && v !== EVEN) return undefined;
+    const next = [...vals, v];
+    if (next.length < 4) return { phase: 'read', vals: next };
+    const [nw, ne, sw, se] = next;
+    if (next.includes(ODD) && next.includes(EVEN)) return undefined;
+    for (const s of [ODD, EVEN]) {
+      const diag1 = nw === s && se === s && ne !== s && sw !== s;
+      const diag2 = ne === s && sw === s && nw !== s && se !== s;
+      if (diag1 || diag2) return undefined;
+    }
+    return { phase: 'done', vals: [] };
   },
-  accept: ({ block }) => block === null,
+  accept: ({ phase }) => phase === 'done',
 }, geometry.numValues);
-// Cells on the bottom/right edge start no 2x2 block.
-const blockOrigins = snake.cells().filter(cell => snake.block(cell, 2, 2));
-const noSelfTouches = snake.makeReplicate(
-  new NFA(noSelfTouchMachine, 'no-self-touch',
-    ...snake.block(blockOrigins[0], 2, 2)),
-  blockOrigins);
+
+const blockOrigins = gridCells.filter(cell => graph.block(cell, 2, 2));
+const noTouches = [
+  snake.makeReplicate(
+    new NFA(noTouch2x2Machine, 'no-touch', ...snake.at(graph.block('R1C1', 2, 2))),
+    snake.at(blockOrigins),
+  ),
+];
+
+// Outside snake-cell counts: K cells in {ODD, EVEN} <=> (9 - K) cells equal OFF.
+const lineCounts = outsideCounts.map(([cells, count]) => new ContainExact(
+  Array(cells.length - count).fill(OFF).join('_'),
+  ...snake.at(cells),
+));
 
 return [
-  new Shape('9x9'),
-  snake.toVar('snake'),
+  shape,
   ...givens,
+  snake.toVar('snake'),
   ...membership,
-  // Each snake is one orthogonally connected region; with degree 1 at its two
-  // drawn ends and 2 elsewhere that region is a single simple path.
   new ConnectedValues('VS', ODD),
   new ConnectedValues('VS', EVEN),
+  ...parityBindings,
   ...degrees,
-  noSelfTouches,
-  ...parities,
-  ...snakesApart,
+  ...noTouches,
+  ...lineCounts,
 ];

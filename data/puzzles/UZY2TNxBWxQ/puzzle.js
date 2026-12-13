@@ -3,200 +3,251 @@
 // Video: https://www.youtube.com/watch?v=UZY2TNxBWxQ
 // Source: https://sudokupad.app/9ecadg11io
 
-// Rules encoded below:
-//  1. Normal sudoku.
-//  2. Japanese sums inside the red region R3C3-R9C9. Cells there are shaded or
-//     not; the pink clue cells in columns 1-2 give their row's shaded-run sums
-//     in order from the outside in, the pink clue cells in row 1 do the same
-//     for their column, the number of pink clue cells equals the number of
-//     runs, and consecutive runs are separated by at least one unshaded cell.
-//  3. A line with no pink clue cell has no shading; columns 3 and 9 are the
-//     only unclued lines of the region.
-//  4. A clue's value is (small corner digit of the cage drawn on the clue
-//     cell) * 10 + (digit placed in the clue cell). A pink clue cell with no
-//     cage marks a run whose sum is unknown.
-//  5. Cells joined by a V sum to 5 (2 drawn).
-//  6. Each of the four dot colours stands for one ratio out of 1:2 .. 1:9, the
-//     same ratio for all dots of that colour.
-//  7. Each pink line is independently a renban or a German whisper (>= 5).
-//  8. A circled cell is odd.
-// Omitted: the rules say "not all V's are given", and the unmarked V pairs are
-// not drawn anywhere, so only the two drawn V's are asserted and no negative
-// V constraint is added.
-// Not encoded because they are not final-grid rules: the fog of war, and the
-// red region outline itself (a region marker with no total, not a killer cage).
+// Rules:
+// - Normal 9x9 sudoku (no given digits; fog of war is UI-only).
+// - Japanese sums inside the 7x7 red cage (R3-R9, C3-C9), clued by pink cells
+//   in C1-C2 (rows) and R1-R2 (columns). A pink cell with a cage gives a run
+//   sum of (corner digit * 10 + cell digit), where a cage without a corner
+//   digit has tens = 0. A pink cell without a cage marks a shaded run of
+//   unknown sum. Unclued rows/columns (C3, C9) have no shading.
+// - V marks two adjacent cells summing to 5 (no negative constraint).
+// - Four colored dot types (Blue, Red, Green, Yellow) each represent a distinct
+//   ratio from 1:2 through 1:9.
+// - Three pink lines are each individually either Renban or German Whisper (5).
+// - Circle in R7C6 is odd.
 
 const shape = new Shape('9x9');
-const graph = cellGraph(shape);
 
-// Japanese sums shading overlay: one Var per cell of the red region, holding
-// UNSHADED or SHADED. The row and column scans below both read this overlay,
-// which is what keeps a row's runs and a column's runs on the same shading.
-const UNSHADED = 1;
-const SHADED = 2;
-const regionCells = graph.block('R3C3', 7, 7);
-const regionSet = new Set(regionCells);
-const shade = graph.makeOverlay('VS', regionCells);
-
-// Clue tables, transcribed from the pink cell colouring and the single-cell
-// cages drawn on those cells. The number is the cage's small corner digit;
-// `null` means no cage is drawn there, so that run's sum is unknown. The two
-// cages drawn without a corner digit (R6C1, R7C1) are corner digit 0 by rule 4:
-// no tens contribution, so the run sums to the clue cell's own digit.
-const NO_CAGE = null;
-const ROW_CLUES = [
-  [3, [['R3C1', 1], ['R3C2', 1]]],
-  [4, [['R4C1', 1], ['R4C2', 1]]],
-  [5, [['R5C1', NO_CAGE], ['R5C2', NO_CAGE]]],
-  [6, [['R6C1', 0]]],
-  [7, [['R7C1', 0]]],
-  [8, [['R8C1', 1]]],
-  [9, [['R9C1', NO_CAGE]]],
+// Drawn single-cell V clues.
+const vPairs = [
+  ['R1C4', 'R2C4'],
+  ['R1C5', 'R2C5'],
 ];
-const COL_CLUES = [
-  [4, [['R1C4', 1]]],
-  [5, [['R1C5', 3]]],
-  [6, [['R1C6', 1]]],
-  [7, [['R1C7', 2]]],
-  [8, [['R1C8', 1]]],
-];
-const UNCLUED_COLUMNS = [3, 9];
 
-// One state machine per clued line. It reads the line's cageed clue cells
-// first, turning each into a target sum, and then walks the line as
-// [shade flag, digit, shade flag, digit, ...].
-//
-// State fields:
-//   phase     'clue' while the clue cells are still being read, else 'scan'.
-//   runIndex  which run's clue cell is being read (clue phase only).
-//   targets   the run sums still to be matched, in order; an entry is null for
-//             a run whose clue cell carries no cage (sum unknown).
-//   awaitFlag true when the next cell read is a shade flag, false when it is
-//             the digit belonging to the flag just read.
-//   shaded    what that flag said, so the digit knows whether it counts.
-//   inRun     whether the previous cell was shaded, i.e. a run is open.
-//   rem       the open run's target minus the digits taken so far, or null
-//             when the open run has no known target. Counting down rather than
-//             up keeps the field bounded by the target.
-const clueState = (runIndex, targets) => ({ phase: 'clue', runIndex, targets });
-const scanState = (awaitFlag, shaded, inRun, rem, targets) =>
-  ({ phase: 'scan', awaitFlag, shaded, inRun, rem, targets });
-
-function japaneseSumsSpec(tensDigits) {
-  // Runs with no cage read no clue cell, so skip past them when deciding which
-  // clue cell the next symbol belongs to.
-  const skipUnclued = (runIndex, targets) => {
-    while (runIndex < tensDigits.length && tensDigits[runIndex] === NO_CAGE) {
-      targets = targets.concat([null]);
-      runIndex++;
-    }
-    return runIndex === tensDigits.length
-      ? scanState(true, false, false, null, targets)
-      : clueState(runIndex, targets);
-  };
-
-  return NFA.encodeSpec({
-    startState: skipUnclued(0, []),
-    transition: (state, value) => {
-      if (state.phase === 'clue') {
-        const target = tensDigits[state.runIndex] * 10 + value;
-        return skipUnclued(
-          state.runIndex + 1, state.targets.concat([target]));
-      }
-      if (state.awaitFlag) {
-        if (value !== UNSHADED && value !== SHADED) return undefined;
-        if (value === SHADED) {
-          if (state.inRun) {
-            return scanState(false, true, true, state.rem, state.targets);
-          }
-          // A new run opens: it must be the next unmatched clue.
-          if (state.targets.length === 0) return undefined;
-          return scanState(
-            false, true, true, state.targets[0], state.targets.slice(1));
-        }
-        // An unshaded cell closes any open run, which must be exactly on target.
-        if (state.inRun && state.rem !== null && state.rem !== 0) return undefined;
-        return scanState(false, false, false, null, state.targets);
-      }
-      if (!state.shaded) return scanState(true, false, false, null, state.targets);
-      if (state.rem === null) return scanState(true, false, true, null, state.targets);
-      if (value > state.rem) return undefined;
-      return scanState(true, false, true, state.rem - value, state.targets);
-    },
-    // Every clue must have been used, and a run still open at the line's end
-    // must also be exactly on target.
-    accept: (state) => state.phase === 'scan' && state.awaitFlag
-      && state.targets.length === 0
-      && (!state.inRun || state.rem === null || state.rem === 0),
-  }, shape);
-}
-
-function japaneseSumsLine(name, clues, lineCells) {
-  const spec = japaneseSumsSpec(clues.map(([, tens]) => tens));
-  const clueCells = clues.filter(([, tens]) => tens !== NO_CAGE).map(([cell]) => cell);
-  const scanCells = lineCells.flatMap(cell => [shade.at(cell), cell]);
-  return new NFA(spec, name, ...clueCells, ...scanCells);
-}
-
-// Ratio dots, transcribed from the coloured edge circles.
-const DOTS_BY_COLOUR = [
-  ['yellow', [['R1C9', 'R2C9']]],
-  ['green', [['R5C2', 'R4C2'], ['R2C6', 'R2C7']]],
-  ['blue', [
-    ['R4C2', 'R3C2'], ['R3C3', 'R3C2'], ['R2C3', 'R3C3'], ['R1C3', 'R2C3'],
-    ['R1C2', 'R1C1'], ['R5C2', 'R5C1'], ['R1C3', 'R1C4'], ['R1C4', 'R1C5'],
-    ['R3C9', 'R3C8'], ['R6C5', 'R6C6'], ['R6C6', 'R6C7']]],
-  ['red', [
-    ['R3C3', 'R3C4'], ['R2C5', 'R2C4'], ['R3C5', 'R2C5'], ['R2C8', 'R2C7']]],
-];
-const RATIOS = [2, 3, 4, 5, 6, 7, 8, 9];
-// "1:n" means one cell is n times the other, in either direction.
-const ratioKey = (ratio) =>
-  Pair.fnToKey((a, b) => a === ratio * b || b === ratio * a, shape);
-
-// Pink lines, as the strokes are drawn: two of them take a diagonal step, so
-// the cell order here is the order along the stroke rather than an L bend.
-const PINK_LINES = [
+// Drawn pink lines (each individually Renban or German Whisper).
+const pinkLines = [
   ['R7C4', 'R7C5', 'R6C4'],
   ['R6C8', 'R7C7', 'R7C8'],
   ['R6C3', 'R6C2', 'R6C1'],
 ];
 
+// Auxiliary variables: 7x5 shading flags (R3-R9 x C4-C8; C3 and C9 are unclued,
+// hence unshaded by rule) and 4 dot ratio types.
+const shadeVar = new Var('S', 'japanese sums shading', '7x5');
+const ratioVar = new Var('R', 'dot ratio types', 4);
+
+// Drawn colored ratio dots, grouped by color (Blue, Red, Green, Yellow).
+const dotGroups = [
+  {
+    varCell: ratioVar.cell(1), // Blue
+    pairs: [
+      ['R1C1', 'R1C2'], ['R1C3', 'R1C4'], ['R1C4', 'R1C5'],
+      ['R1C3', 'R2C3'], ['R2C3', 'R3C3'], ['R3C2', 'R3C3'],
+      ['R3C2', 'R4C2'], ['R5C1', 'R5C2'], ['R3C8', 'R3C9'],
+      ['R6C5', 'R6C6'], ['R6C6', 'R6C7'],
+    ],
+  },
+  {
+    varCell: ratioVar.cell(2), // Red
+    pairs: [
+      ['R2C4', 'R2C5'], ['R2C5', 'R3C5'], ['R3C3', 'R3C4'],
+      ['R2C7', 'R2C8'],
+    ],
+  },
+  {
+    varCell: ratioVar.cell(3), // Green
+    pairs: [
+      ['R4C2', 'R5C2'], ['R2C6', 'R2C7'],
+    ],
+  },
+  {
+    varCell: ratioVar.cell(4), // Yellow
+    pairs: [
+      ['R1C9', 'R2C9'],
+    ],
+  },
+];
+
+// 3-cell NFA over [ratioVar k, a, b]: accepts iff a = k*b or b = k*a (k in 2..9).
+// States track step (0: read k, 1: read a, 2: read b, 3: done).
+const ratioSpec = NFA.encodeSpec({
+  startState: { step: 0, k: 0, a: 0 },
+  transition: ({ step, k, a }, value) => {
+    if (step === 0) return value >= 2 ? { step: 1, k: value, a: 0 } : undefined;
+    if (step === 1) {
+      return (value * k <= 9 || value % k === 0)
+        ? { step: 2, k, a: value }
+        : undefined;
+    }
+    if (step === 2) {
+      return (value === a * k || a === value * k)
+        ? { step: 3, k: 0, a: 0 }
+        : undefined;
+    }
+    return undefined;
+  },
+  accept: ({ step }) => step === 3,
+}, shape);
+
+// Shading overlay values: 1 = unshaded, 2 = shaded.
+const shadeRows = [3, 4, 5, 6, 7, 8, 9];
+const shadeCols = [4, 5, 6, 7, 8];
+const shadeAt = (r, c) => shadeVar.cell(r - 2, c - 3);
+const allShadeVars = shadeVar.cells();
+
+const interleave = (cells) => cells.flatMap(([r, c]) => [shadeAt(r, c), makeCellId(r, c)]);
+
+// 1-run Japanese sums NFA over [clueCell, S1, D1, ..., Sm, Dm].
+// Reads clue digit first to initialize countdown rem = 10*tens + clue, then
+// scans (shade, digit) pairs requiring one non-empty shaded run summing to rem.
+const makeOneRunSpec = (tens) => NFA.encodeSpec({
+  startState: { phase: 'clue', rem: 0 },
+  transition: ({ phase, rem }, value) => {
+    if (phase === 'clue') return { phase: 'pre_s', rem: 10 * tens + value };
+    if (phase === 'pre_s') {
+      if (value === 1) return { phase: 'pre_d', rem };
+      if (value === 2) return { phase: 'in_d', rem };
+      return undefined;
+    }
+    if (phase === 'pre_d') return { phase: 'pre_s', rem };
+    if (phase === 'in_d') {
+      const nr = rem - value;
+      return nr >= 0 ? { phase: 'in_s', rem: nr } : undefined;
+    }
+    if (phase === 'in_s') {
+      if (value === 2) return rem > 0 ? { phase: 'in_d', rem } : undefined;
+      if (value === 1) return rem === 0 ? { phase: 'post_d', rem: 0 } : undefined;
+      return undefined;
+    }
+    if (phase === 'post_d') return { phase: 'post_s', rem: 0 };
+    if (phase === 'post_s') return value === 1 ? { phase: 'post_d', rem: 0 } : undefined;
+    return undefined;
+  },
+  accept: ({ phase, rem }) => (phase === 'in_s' || phase === 'post_s') && rem === 0,
+}, shape);
+
+// 2-run Japanese sums NFA (multi-segment) over [clue1], [S1, D1, ..., Sm, Dm], [clue2].
+// Counts down run 1 from 10*tens1 + clue1 to 0, requires >=1 unshaded cell gap,
+// accumulates run 2 sum within [10*tens2+1, 10*tens2+9], and matches clue2 after break.
+const makeTwoRunSpec = (tens1, tens2) => {
+  const minSum2 = 10 * tens2 + 1;
+  const maxSum2 = 10 * tens2 + 9;
+  return NFA.encodeSpec({
+    startState: { phase: 'clue1', v: 0 },
+    transition: ({ phase, v }, value) => {
+      if (value === SEGMENT_BREAK) {
+        if (phase === 'wait_seg2') return { phase: 'pre1_s', v };
+        if ((phase === 'run2_s' || phase === 'post2_s') && v >= minSum2) {
+          return { phase: 'clue2', v };
+        }
+        return undefined;
+      }
+      if (phase === 'clue1') return { phase: 'wait_seg2', v: 10 * tens1 + value };
+      if (phase === 'pre1_s') {
+        if (value === 1) return { phase: 'pre1_d', v };
+        if (value === 2) return { phase: 'run1_d', v };
+        return undefined;
+      }
+      if (phase === 'pre1_d') return { phase: 'pre1_s', v };
+      if (phase === 'run1_d') {
+        const nr = v - value;
+        return nr >= 0 ? { phase: 'run1_s', v: nr } : undefined;
+      }
+      if (phase === 'run1_s') {
+        if (value === 2) return v > 0 ? { phase: 'run1_d', v } : undefined;
+        if (value === 1) return v === 0 ? { phase: 'gap_d', v: 0 } : undefined;
+        return undefined;
+      }
+      if (phase === 'gap_d') return { phase: 'gap_s', v: 0 };
+      if (phase === 'gap_s') {
+        if (value === 1) return { phase: 'gap_d', v: 0 };
+        if (value === 2) return { phase: 'run2_d', v: 0 };
+        return undefined;
+      }
+      if (phase === 'run2_d') {
+        const ns = v + value;
+        return ns <= maxSum2 ? { phase: 'run2_s', v: ns } : undefined;
+      }
+      if (phase === 'run2_s') {
+        if (value === 2) return v < maxSum2 ? { phase: 'run2_d', v } : undefined;
+        if (value === 1) return v >= minSum2 ? { phase: 'post2_d', v } : undefined;
+        return undefined;
+      }
+      if (phase === 'post2_d') return { phase: 'post2_s', v };
+      if (phase === 'post2_s') return value === 1 ? { phase: 'post2_d', v } : undefined;
+      if (phase === 'clue2') {
+        return v === 10 * tens2 + value ? { phase: 'done', v: 0 } : undefined;
+      }
+      return undefined;
+    },
+    accept: ({ phase }) => phase === 'done',
+  }, shape, { multiSegment: true });
+};
+
+const oneRun0 = makeOneRunSpec(0);
+const oneRun1 = makeOneRunSpec(1);
+const oneRun2 = makeOneRunSpec(2);
+const oneRun3 = makeOneRunSpec(3);
+const twoRun11 = makeTwoRunSpec(1, 1);
+
+// Drawn Japanese sums column clues (R1C4..R1C8; C3 and C9 are unclued).
+const colOneRuns = [
+  { col: 4, clue: 'R1C4', spec: oneRun1, name: 'jss_c4' },
+  { col: 5, clue: 'R1C5', spec: oneRun3, name: 'jss_c5' },
+  { col: 6, clue: 'R1C6', spec: oneRun1, name: 'jss_c6' },
+  { col: 7, clue: 'R1C7', spec: oneRun2, name: 'jss_c7' },
+  { col: 8, clue: 'R1C8', spec: oneRun1, name: 'jss_c8' },
+];
+
+// Drawn Japanese sums row clues (C1-C2 for R3..R9).
+const rowTwoRuns = [
+  { row: 3, clue1: 'R3C1', clue2: 'R3C2', spec: twoRun11, name: 'jss_r3' },
+  { row: 4, clue1: 'R4C1', clue2: 'R4C2', spec: twoRun11, name: 'jss_r4' },
+];
+const rowOneRuns = [
+  { row: 6, clue: 'R6C1', spec: oneRun0, name: 'jss_r6' },
+  { row: 7, clue: 'R7C1', spec: oneRun0, name: 'jss_r7' },
+  { row: 8, clue: 'R8C1', spec: oneRun1, name: 'jss_r8' },
+];
+
 return [
   shape,
 
-  // 8. Circled cell is odd.
+  // Auxiliary variables: 7x5 shading flags (R3-R9 x C4-C8) and 4 dot ratio types.
+  shadeVar,
+  ...allShadeVars.map(v => new Given(v, 1, 2)),
+  ratioVar,
+  ...ratioVar.cells().map(v => new Given(v, 2, 3, 4, 5, 6, 7, 8, 9)),
+  new AllDifferent(...ratioVar.cells()),
+
+  // Odd circle (R7C6).
   new Given('R7C6', 1, 3, 5, 7, 9),
 
-  // 5. The two drawn V's.
-  new V('R1C4', 'R2C4'),
-  new V('R1C5', 'R2C5'),
+  // V clues (sum to 5, no negative constraint).
+  ...vPairs.map(([a, b]) => new V(a, b)),
 
-  // 6. One ratio per colour, shared by every dot of that colour.
-  ...DOTS_BY_COLOUR.map(([colour, dots]) => new Or(
-    RATIOS.map(ratio => new And(dots.map(
-      ([a, b]) => new Pair(ratioKey(ratio), `${colour} 1:${ratio}`, a, b)))))),
+  // Colored ratio dots.
+  ...dotGroups.flatMap(({ varCell, pairs }) =>
+    pairs.map(([a, b]) => new NFA(ratioSpec, 'ratio_dot', [varCell, a, b]))
+  ),
 
-  // 7. Each pink line is a renban or a whisper, decided independently.
-  ...PINK_LINES.map(cells => new Or([
-    new Renban(...cells),
-    new Whisper(5, ...cells),
-  ])),
+  // Pink lines: each is individually Renban or German Whisper (5).
+  ...pinkLines.map(cells => new Or([new Renban(...cells), new Whisper(5, ...cells)])),
 
-  // 2. The shading overlay and its domain.
-  shade.toVar('japanese sums shading'),
-  shade.makeReplicate(new Given(shade.cells()[0], UNSHADED, SHADED)),
+  // Japanese sums: known-sum columns (C4..C8).
+  ...colOneRuns.map(({ col, clue, spec, name }) =>
+    new NFA(spec, name, [clue, ...interleave(shadeRows.map(r => [r, col]))])
+  ),
 
-  // 3. Unclued lines of the region carry no shading.
-  ...UNCLUED_COLUMNS.flatMap(col => graph.column(col)
-    .filter(cell => regionSet.has(cell))
-    .map(cell => new Given(shade.at(cell), UNSHADED))),
+  // Japanese sums: known-sum rows (R3, R4: 2 runs; R6, R7, R8: 1 run).
+  ...rowTwoRuns.map(({ row, clue1, clue2, spec, name }) =>
+    new NFA(spec, name, [clue1], interleave(shadeCols.map(c => [row, c])), [clue2])
+  ),
+  ...rowOneRuns.map(({ row, clue, spec, name }) =>
+    new NFA(spec, name, [clue, ...interleave(shadeCols.map(c => [row, c]))])
+  ),
 
-  // 2/4. The run scans.
-  ...ROW_CLUES.map(([row, clues]) => japaneseSumsLine(
-    `JSS row ${row}`, clues,
-    graph.row(row).filter(cell => regionSet.has(cell)))),
-  ...COL_CLUES.map(([col, clues]) => japaneseSumsLine(
-    `JSS column ${col}`, clues,
-    graph.column(col).filter(cell => regionSet.has(cell)))),
+  // Japanese sums: unknown-sum rows (R5: 2 runs; R9: 1 run).
+  new Regex('1*2+1+2+1*', ...shadeCols.map(c => shadeAt(5, c))),
+  new Regex('1*2+1*', ...shadeCols.map(c => shadeAt(9, c))),
 ];

@@ -3,125 +3,174 @@
 // Video: https://www.youtube.com/watch?v=v_uoAIwOFpI
 // Source: https://sudokupad.app/g13eyoghwx?setting-nogrid=1
 
-// Rules encoded below:
-//   Place the digits 1-9 once each in every row and column. No boxes are drawn
-//   or stated, so the box groups are removed.
-//   INDIVIDUALITY - No two bricks have the same digits (regardless of order).
-//   COMMONALITY - A brick's commonality is the number of bricks that have the
-//   same sum (including itself). An inequality symbol points to the less common
-//   brick.
-// Omitted: "A circled digit on a brick shows its commonality." Eight bricks
-//   carry a circle, but no digit is drawn inside any of them, so the eight
-//   values are unavailable and the clue is left out. The circled bricks are
-//   R1C1, R1C2-R1C3, R2C3-R2C4, R3C2-R3C3, R5C2-R5C3, R8C1-R8C2, R9C2-R9C3
-//   and R9C8-R9C9.
-// Note-taking cells outside the wall carry no rule and are not modelled.
+// Rules encoded (active 9x9 grid = source R2C2-R10C10; outer note-taking ring
+// is UI-only and omitted):
+// - Digits 1-9 appear once each in every row and column (no 3x3 boxes).
+// - Wall polylines partition the 9x9 grid into 45 horizontal running-bond
+//   bricks: 9 one-cell bricks and 36 two-cell bricks.
+// - INDIVIDUALITY: No two bricks hold the same multiset of digits. The 9
+//   one-cell bricks form one AllDifferent. Each 2-cell brick lies in one row
+//   (so its two digits differ), and there are C(9,2) = 36 unordered pairs of
+//   distinct digits from 1..9; by pigeonhole, no two 2-cell bricks share an
+//   unordered pair iff each unordered pair {a, b} (1 <= a < b <= 9) occurs in
+//   exactly one 2-cell brick.
+// - COMMONALITY: A brick's commonality is the count of bricks sharing its sum
+//   (including itself). Because Latin rows + INDIVIDUALITY fix the multiset of
+//   all 45 bricks to all 9 singletons and all 36 distinct pairs, a brick with
+//   sum s in 1..17 always has commonality 5 - ceil(|s - 9| / 2).
+//   - Each of the 8 circled cells shows its brick's commonality.
+//   - Each of the 12 wall inequality symbols points to the less common brick.
 
 const shape = new Shape('9x9');
 
-// The wall, transcribed from the thick strokes that draw it: a running bond,
-// each row a course of one one-cell brick and four horizontal two-cell bricks.
-// Odd rows put the one-cell brick at column 1, even rows at column 9.
+// Running-bond brick partition from the 45 wall polylines (active R1C1-R9C9).
 const bricks = [];
-for (let row = 1; row <= 9; row++) {
-  const oddCourse = row % 2 === 1;
-  if (oddCourse) bricks.push([makeCellId(row, 1)]);
-  for (let col = oddCourse ? 2 : 1; col < 9; col += 2) {
-    bricks.push([makeCellId(row, col), makeCellId(row, col + 1)]);
-  }
-  if (!oddCourse) bricks.push([makeCellId(row, 9)]);
-}
-const singleBricks = bricks.filter(b => b.length === 1);
-const doubleBricks = bricks.filter(b => b.length === 2);
-
-// INDIVIDUALITY. Bricks of different sizes can never hold the same digits, so
-// the rule splits by size.
-// One-cell bricks: holding the same digits is holding the same digit.
-const individualSingles = new AllDifferent(...singleBricks.map(b => b[0]));
-
-// Two-cell bricks: forbid the two ways two dominoes can hold the same pair,
-// aligned (a1=b1 and a2=b2) and crossed (a1=b2 and a2=b1). Each is negated as a
-// disjunction of two inequalities. A branch whose two cells share a row or a
-// column is already forced apart by the latin rules, which makes that whole
-// disjunction true, so it is dropped rather than restated.
-const NOT_EQUAL = Pair.fnToKey((a, b) => a !== b, shape);
-const latinSeparated = (u, v) => {
-  const p = parseCellId(u);
-  const q = parseCellId(v);
-  return p.row === q.row || p.col === q.col;
-};
-const individualDoubles = [];
-for (let i = 0; i < doubleBricks.length; i++) {
-  for (let j = i + 1; j < doubleBricks.length; j++) {
-    const [a1, a2] = doubleBricks[i];
-    const [b1, b2] = doubleBricks[j];
-    for (const [u, p, v, q] of [[a1, b1, a2, b2], [a1, b2, a2, b1]]) {
-      if (latinSeparated(u, p) || latinSeparated(v, q)) continue;
-      individualDoubles.push(new Or([
-        new Pair(NOT_EQUAL, 'ne', u, p),
-        new Pair(NOT_EQUAL, 'ne', v, q),
-      ]));
-    }
+const cellToBrick = new Map();
+for (let r = 1; r <= 9; r++) {
+  const runs = r % 2 === 1
+    ? [[1], [2, 3], [4, 5], [6, 7], [8, 9]]
+    : [[1, 2], [3, 4], [5, 6], [7, 8], [9]];
+  for (const cols of runs) {
+    const id = bricks.length;
+    const cells = cols.map((c) => makeCellId(r, c));
+    bricks.push(cells);
+    for (const cell of cells) cellToBrick.set(cell, id);
   }
 }
 
-// COMMONALITY. Under INDIVIDUALITY the census of brick sums is the same in
-// every solution, so a brick's commonality is a function of its sum alone.
-// Every two-cell brick lies within one row, so it holds two different digits;
-// no two may hold the same pair, and there are exactly 36 unordered pairs of
-// different digits for the 36 two-cell bricks, so each pair occurs once. The
-// nine one-cell bricks likewise take the nine digits once each. Counting that
-// census by sum gives commonality directly.
-const brickCountBySum = new Map();
-const countBrick = (sum) => brickCountBySum.set(sum, (brickCountBySum.get(sum) || 0) + 1);
-for (let x = 1; x <= 9; x++) {
-  countBrick(x);                                        // one-cell brick {x}
-  for (let y = x + 1; y <= 9; y++) countBrick(x + y);    // two-cell brick {x, y}
-}
-const commonality = (sum) => brickCountBySum.get(sum) || 0;
+const oneCellBricks = bricks.filter((b) => b.length === 1).map((b) => b[0]);
+const twoCellBricks = bricks.filter((b) => b.length === 2);
+const twoCellStream = twoCellBricks.flat();
 
-// The twelve inequality symbols, read from the chevrons drawn on the wall
-// strokes: each entry is [brick the chevron's tip points into, brick on the
-// other side of that wall], and the rule makes the first the less common.
-const inequalities = [
-  [['R2C1', 'R2C2'], ['R3C1']],
-  [['R3C4', 'R3C5'], ['R3C2', 'R3C3']],
-  [['R4C3', 'R4C4'], ['R3C2', 'R3C3']],
-  [['R4C7', 'R4C8'], ['R4C5', 'R4C6']],
-  [['R5C1'], ['R6C1', 'R6C2']],
-  [['R6C1', 'R6C2'], ['R7C2', 'R7C3']],
-  [['R6C7', 'R6C8'], ['R7C6', 'R7C7']],
-  [['R7C2', 'R7C3'], ['R8C3', 'R8C4']],
-  [['R7C6', 'R7C7'], ['R8C7', 'R8C8']],
-  [['R7C8', 'R7C9'], ['R6C9']],
-  [['R8C3', 'R8C4'], ['R9C4', 'R9C5']],
-  [['R8C7', 'R8C8'], ['R9C6', 'R9C7']],
+// Commonality as a function of brick sum s in 1..17, fixed by INDIVIDUALITY.
+const commonality = (sum) => 5 - Math.ceil(Math.abs(sum - 9) / 2);
+
+// INDIVIDUALITY over 2-cell bricks: one 8-state NFA per unordered pair {a, b}
+// scanning the 36 two-cell bricks in pairs [c0, c1, ...].
+// State {seen, first}:
+//   first === null: between bricks (even step); seen in {0, 1} tracks whether
+//     {a, b} has already appeared.
+//   first in {'a', 'b', 'o'}: after reading a brick's first cell, recording
+//     whether it matched a, b, or neither.
+// Rejects on a second occurrence of {a, b}; accepts iff seen === 1 at end.
+const pairIndividualityNfas = [];
+for (let a = 1; a <= 9; a++) {
+  for (let b = a + 1; b <= 9; b++) {
+    const spec = NFA.encodeSpec({
+      startState: { seen: 0, first: null },
+      transition: ({ seen, first }, v) => {
+        if (first === null) {
+          const tag = v === a ? 'a' : (v === b ? 'b' : 'o');
+          return { seen, first: tag };
+        }
+        const hit = (first === 'a' && v === b) || (first === 'b' && v === a);
+        if (hit) {
+          if (seen === 1) return undefined;
+          return { seen: 1, first: null };
+        }
+        return { seen, first: null };
+      },
+      accept: ({ seen, first }) => first === null && seen === 1,
+    }, shape);
+    pairIndividualityNfas.push(new NFA(spec, `pair_${a}_${b}`, twoCellStream));
+  }
+}
+
+// 8 circled cells from the background artwork (spray-painted rings).
+const circledCells = [
+  'R1C1', 'R1C2', 'R2C3', 'R3C2', 'R5C2', 'R8C2', 'R9C3', 'R9C8',
 ];
 
-// One machine per symbol. It reads the pointed-at brick's cells first: at the
-// hand-off `low` freezes that brick's commonality and the running sum restarts
-// over the other brick, which must end up strictly more common.
-const lessCommonSpec = (pointedSize, otherSize) => NFA.encodeSpec({
-  startState: { read: 0, sum: 0, low: 0 },
-  transition: (state, value) => {
-    const read = state.read + 1;
-    const sum = state.sum + value;
-    if (read < pointedSize) return { read, sum, low: 0 };
-    if (read === pointedSize) return { read, sum: 0, low: commonality(sum) };
-    return { read, sum, low: state.low };
+// For a circled cell u on a 2-cell brick (u, v): u equals commonality(u + v).
+const circledTwoCellKey = Pair.fnToKey(
+  (u, v) => u !== v && u === commonality(u + v),
+  shape,
+);
+const validSingleCircled = [1, 2, 3, 4, 5, 6, 7, 8, 9].filter(
+  (d) => d === commonality(d),
+);
+
+const circledConstraints = circledCells.map((cell) => {
+  const brick = bricks[cellToBrick.get(cell)];
+  if (brick.length === 1) {
+    return new Given(cell, ...validSingleCircled);
+  }
+  const partner = brick[0] === cell ? brick[1] : brick[0];
+  return new Pair(circledTwoCellKey, 'circled-comm', cell, partner);
+});
+
+// 12 inequality wall teeth as [smallerCell, largerCell], where the tooth apex
+// points into smallerCell (the less common brick).
+const inequalityBorders = [
+  ['R2C1', 'R3C1'],
+  ['R3C4', 'R3C3'],
+  ['R4C3', 'R3C3'],
+  ['R4C7', 'R4C6'],
+  ['R5C1', 'R6C1'],
+  ['R6C2', 'R7C2'],
+  ['R6C7', 'R7C7'],
+  ['R7C9', 'R6C9'],
+  ['R7C3', 'R8C3'],
+  ['R7C7', 'R8C7'],
+  ['R8C4', 'R9C4'],
+  ['R8C7', 'R9C7'],
+];
+
+// Auxiliary Var group holds the commonality of each brick participating in an
+// inequality, uniquely determined by that brick's grid digits.
+const ineqBrickIds = [...new Set(
+  inequalityBorders.flatMap(([s, l]) => [cellToBrick.get(s), cellToBrick.get(l)]),
+)].sort((x, y) => x - y);
+const commVar = new Var('C', 'brick-commonality', ineqBrickIds.length);
+const commVarCells = commVar.cells();
+const brickToVar = new Map(
+  ineqBrickIds.map((id, i) => [id, commVarCells[i]]),
+);
+
+// Bind 1-cell brick digit d to its commonality Var c = commonality(d).
+const singleCommKey = Pair.fnToKey((d, c) => c === commonality(d), shape);
+
+// Bind 2-cell brick [x, y] to its commonality Var c = commonality(x + y).
+// State phases: 'start' -> {phase: 'first', x} -> {phase: 'comm', c} -> 'done'.
+const twoCellCommSpec = NFA.encodeSpec({
+  startState: { phase: 'start', val: 0 },
+  transition: ({ phase, val }, v) => {
+    if (phase === 'start') return { phase: 'first', val: v };
+    if (phase === 'first') {
+      if (v === val) return undefined;
+      return { phase: 'comm', val: commonality(val + v) };
+    }
+    if (phase === 'comm') {
+      return v === val ? { phase: 'done', val: 0 } : undefined;
+    }
+    return undefined;
   },
-  accept: (state) => state.read === pointedSize + otherSize
-    && commonality(state.sum) > state.low,
-  maxDepth: pointedSize + otherSize,
+  accept: ({ phase }) => phase === 'done',
 }, shape);
-const commonalityMarks = inequalities.map(([pointed, other]) => new NFA(
-  lessCommonSpec(pointed.length, other.length),
-  'less-common', ...pointed, ...other));
+
+const commVarBindings = ineqBrickIds.map((id) => {
+  const brick = bricks[id];
+  const vc = brickToVar.get(id);
+  if (brick.length === 1) {
+    return new Pair(singleCommKey, 'brick-comm-1', brick[0], vc);
+  }
+  return new NFA(twoCellCommSpec, 'brick-comm-2', [brick[0], brick[1], vc]);
+});
+
+const inequalityConstraints = inequalityBorders.map(([smallCell, largeCell]) => (
+  new Thermo(
+    brickToVar.get(cellToBrick.get(smallCell)),
+    brickToVar.get(cellToBrick.get(largeCell)),
+  )
+));
 
 return [
   shape,
   new NoBoxes(),
-  individualSingles,
-  ...individualDoubles,
-  ...commonalityMarks,
+  commVar,
+  new AllDifferent(...oneCellBricks),
+  ...pairIndividualityNfas,
+  ...circledConstraints,
+  ...commVarBindings,
+  ...inequalityConstraints,
 ];

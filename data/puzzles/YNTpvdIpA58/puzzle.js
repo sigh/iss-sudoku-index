@@ -4,177 +4,210 @@
 // Source: https://sudokupad.app/f75ku3v4p7
 
 // Rules:
-//   Normal sudoku: 1-9 once per row, column and box. The grid has no givens.
-//   Arrows: the digits along an arrow sum to the digit in its circled bulb.
-//   Cave: shade some cells so that the shaded cells form one orthogonally
-//     connected area. All unshaded cells must be part of an orthogonally
-//     connected group that contains all the digits 1 to N exactly once, where N
-//     is the size of that group. All groups must be connected to the outside of
-//     the grid. All circles (including arrow bulbs) are unshaded.
-//
-// Encoded: sudoku, the ten arrows, "the shaded cells are one connected area",
-// "every unshaded group reaches the outside of the grid", and "all twelve
-// circles are unshaded".
-//
-// Omitted: "a group of N cells contains all the digits 1 to N exactly once".
-// Which cells form each group is a choice the solver makes, and there is no
-// constraint that attaches a size or a digit-set predicate to a component of a
-// solver-discovered partition. Two consequences of the omitted clause are
-// enforced instead, and they are the whole of what links the shading to the
-// digits here:
-//   * distinct digits within a group, restricted to pairs of unshaded cells
-//     joined by an unshaded path of length 2 (the length-1 pairs are already
-//     covered, since orthogonal neighbours share a row or a column);
-//   * a group of size 1 holds the digit 1, i.e. an unshaded cell whose
-//     orthogonal neighbours are all shaded holds a 1.
-// Longer paths, and the "exactly once" and "1 to N" parts of the clause, are
-// not enforced.
+// - Normal 9x9 Sudoku (digits 1-9 in every row, column, and 3x3 box).
+// - Arrows: digits on each arrow sum to the digit in its circle.
+// - Cave: shade some cells to form a single orthogonally connected area.
+//   Every unshaded cell belongs to an orthogonally connected group that
+//   touches the outside of the grid and contains digits 1..N once, where N
+//   is the group's size. All circles (10 arrow bulbs + 2 standalone) are
+//   unshaded.
 
-const SHADED = 1;
-const UNSHADED = 2;
-
-const shape = new Shape('9x9');
+// Widen values to 0-9 so 0 represents shaded / empty auxiliary states;
+// restrict all 81 board cells back to 1-9.
+const shape = new Shape('9x9', '0-9');
 const graph = cellGraph(shape);
 const gridCells = graph.cells();
+const gridRange = graph.makeReplicate(
+  new Given('R1C1', 1, 2, 3, 4, 5, 6, 7, 8, 9),
+  gridCells
+);
 
-// --- Arrows --------------------------------------------------------------
-// Transcribed from the ten drawn arrow strokes; each is listed bulb first,
-// then its path cells in drawn order.
-const arrows = [
+// 10 arrows from the drawn bulb overlays and arrow shafts (bulb first).
+const arrowSpecs = [
   ['R1C7', 'R2C7', 'R2C6', 'R2C5'],
   ['R2C3', 'R2C4', 'R3C5', 'R3C6'],
   ['R3C4', 'R4C4', 'R4C3', 'R4C2', 'R5C2'],
   ['R4C5', 'R4C6', 'R3C7'],
+  ['R4C8', 'R5C7', 'R6C6'],
   ['R4C9', 'R3C9', 'R2C9', 'R1C9'],
+  ['R5C3', 'R6C2', 'R7C1', 'R8C1'],
+  ['R6C5', 'R7C5', 'R7C4'],
   ['R7C8', 'R6C7'],
   ['R9C8', 'R9C7', 'R8C6'],
-  ['R6C5', 'R7C5', 'R7C4'],
-  ['R5C3', 'R6C2', 'R7C1', 'R8C1'],
-  ['R4C8', 'R5C7', 'R6C6'],
-].map(cells => new Arrow(...cells));
+];
+const arrows = arrowSpecs.map(cells => new Arrow(...cells));
 
-// --- Shading layer -------------------------------------------------------
-// The shading is an 11x11 board: the 9x9 grid inset by one, inside a ring of
-// cells that are permanently unshaded. "Every unshaded group is connected to
-// the outside of the grid" is then exactly "the unshaded cells of this layer
-// form one connected region", the ring being the outside; several unshaded
-// groups in the grid stay legal, each having to reach the ring. Over the bare
-// 9x9 the same constraint would instead force a single unshaded group.
-// ConnectedValues also requires its value set to be non-empty, which is the
-// "shade some cells" half of the shading rule.
-const shadeLayer = cellGraph('11x11').makeOverlay('VS');
-const shadeVar = shadeLayer.toVar('shading');
-// Grid RxCy is layer cell (x + 1, y + 1).
-const shadeAt = (cell) => {
+// 2 standalone white circles from the underlay layer, plus the 10 arrow bulbs.
+const unshadedCircleSet = new Set([
+  ...arrowSpecs.map(([bulb]) => bulb),
+  'R7C9',
+  'R9C1',
+]);
+
+// 11x11 padded shading overlay VB: 0 = shaded, 1 = unshaded or outside ring.
+// Pinning the outer ring to 1 makes ConnectedValues('VB', 1) force every
+// unshaded component to reach the grid border.
+const padGraph = cellGraph(11, 11);
+const shade = padGraph.makeOverlay('VB');
+const shadeVar = shade.toVar('shade');
+const shadeAt = cell => {
   const { row, col } = parseCellId(cell);
   return shadeVar.cell(row + 1, col + 1);
 };
-const gridShade = new Set(gridCells.map(shadeAt));
-const ringShade = shadeLayer.cells().filter(cell => !gridShade.has(cell));
+const innerShadeSet = new Set(gridCells.map(shadeAt));
+const circleShadeCells = new Set([...unshadedCircleSet].map(shadeAt));
+const shadePinnedUnshadedCells = shade.cells().filter(
+  vc => !innerShadeSet.has(vc) || circleShadeCells.has(vc)
+);
+const shadeDomain = shade.makeReplicate(
+  new Given(shadeVar.cell(1, 1), 0, 1),
+  shade.cells()
+);
+const shadePinnedUnshaded = shade.makeReplicate(
+  new Given(shadeVar.cell(1, 1), 1),
+  shadePinnedUnshadedCells
+);
 
-const shading = [
-  shadeVar,
-  // Every layer cell is one of the two shades; the ring cells are the ones
-  // held unshaded.
-  shadeLayer.makeReplicate(new Given(shadeVar.cell(1), SHADED, UNSHADED)),
-  shadeLayer.makeReplicate(new Given(ringShade[0], UNSHADED), ringShade),
-  new ConnectedValues('VS', SHADED),
-  new ConnectedValues('VS', UNSHADED),
-];
+// Each unshaded group of size N (1..9) contains a unique 1, and each Sudoku
+// row holds one 1, so the row (1..9) of a group's 1 uniquely labels it.
+// VL: 0 = shaded, 1..9 = row of the group's 1.
+// VD: 0 = shaded, 1 = the group's 1, 2..9 = 1 + BFS distance from that 1.
+// VS1..VS9: size N (0..9) of group k (0 if row k's 1 is shaded).
+const label = graph.makeOverlay('VL');
+const depth = graph.makeOverlay('VD');
+const sizeVar = new Var('S', 'size', 9);
 
-// --- Circles -------------------------------------------------------------
-// The ten arrow bulbs and the two standalone circles, read off the drawn
-// circles.
-const circles = [
-  'R1C7', 'R2C3', 'R3C4', 'R4C5', 'R4C9',
-  'R7C8', 'R9C8', 'R6C5', 'R5C3', 'R4C8',
-  'R9C1', 'R7C9',
-];
-const unshadedCircles = circles.map(cell => new Given(shadeAt(cell), UNSHADED));
+const shadeLabelKey = Pair.fnToKey((b, l) => (b === 0) === (l === 0), shape);
+const shadeLabelTies = gridCells.map(
+  cell => new Pair(shadeLabelKey, 'shade-label', shadeAt(cell), label.at(cell))
+);
 
-// --- Consequence 1: distinct digits two steps apart within a group -------
-// Reads [shade(p), shade(link), shade(q), digit(p), digit(q)]. While every
-// shading read so far is UNSHADED the three cells are in one group, so the two
-// digits must differ; the first SHADED read drops `joined` and the machine
-// accepts whatever follows.
-const linkedPair = NFA.encodeSpec({
-  startState: { step: 0, joined: true, first: null },
-  transition: ({ step, joined, first }, value) => {
-    if (step < 3) {
-      return { step: step + 1, joined: joined && value === UNSHADED, first: null };
-    }
-    if (step === 3) return { step: 4, joined, first: joined ? value : null };
-    if (joined && value === first) return undefined;
-    return { step: 5, joined: false, first: null };
-  },
-  accept: ({ step }) => step === 5,
-  maxDepth: 5,
-}, shape);
+// Adjacent unshaded cells share one label (groups are maximal components).
+const sameGroupKey = Pair.fnToKey(
+  (a, b) => a === 0 || b === 0 || a === b,
+  shape
+);
+const sameGroupHoriz = label.makeReplicate(
+  new Pair(sameGroupKey, 'same-group', label.at('R1C1'), label.at('R1C2')),
+  label.cells().filter(c => label.step(c, 0, 1))
+);
+const sameGroupVert = label.makeReplicate(
+  new Pair(sameGroupKey, 'same-group', label.at('R1C1'), label.at('R2C1')),
+  label.cells().filter(c => label.step(c, 1, 0))
+);
 
-// The only pairs worth stating are the diagonal ones: orthogonal neighbours
-// share a row or a column, and cells two apart along a row or column share
-// that row or column, so sudoku already separates those. A diagonal pair whose
-// two cells share a box is likewise already separated, so only the pairs that
-// straddle a box boundary are emitted. Each diagonal pair of a 2x2 block has
-// two possible links -- the other two cells of the block -- and either one
-// joins them, so each link gets its own constraint.
-const boxOf = new Map();
-graph.boxes().forEach(
-  (box, i) => box.forEach(cell => boxOf.set(cell, i)));
+// Adjacent unshaded BFS distances differ by at most 1 (pins VD uniquely).
+const bfsEdgeKey = Pair.fnToKey(
+  (a, b) => a === 0 || b === 0 || Math.abs(a - b) <= 1,
+  shape
+);
+const bfsHoriz = depth.makeReplicate(
+  new Pair(bfsEdgeKey, 'bfs-step', depth.at('R1C1'), depth.at('R1C2')),
+  depth.cells().filter(c => depth.step(c, 0, 1))
+);
+const bfsVert = depth.makeReplicate(
+  new Pair(bfsEdgeKey, 'bfs-step', depth.at('R1C1'), depth.at('R2C1')),
+  depth.cells().filter(c => depth.step(c, 1, 0))
+);
 
-const diagonalPairs = gridCells
-  .map(cell => graph.block(cell, 2, 2))
-  .filter(block => block !== null)
-  // block is [topLeft, topRight, bottomLeft, bottomRight].
-  .flatMap(([tl, tr, bl, br]) => [[tl, br, tr, bl], [tr, bl, tl, br]])
-  .filter(([p, q]) => boxOf.get(p) !== boxOf.get(q));
-
-const distinctInGroup = diagonalPairs.flatMap(([p, q, link1, link2]) =>
-  [link1, link2].map(link => new NFA(
-    linkedPair, 'two-step group pair',
-    shadeAt(p), shadeAt(link), shadeAt(q), p, q)));
-
-// --- Consequence 2: a lone unshaded cell holds a 1 ------------------------
-// Reads [shade(c), shade(each orthogonal neighbour)..., digit(c)]. If c is
-// unshaded and no neighbour is, c is a group of size 1, so N is 1 and its only
-// digit is 1.
-const loneCell = (numNeighbours) => NFA.encodeSpec({
-  startState: { step: 0, unshaded: false, company: false },
-  transition: ({ step, unshaded, company }, value) => {
-    if (step === 0) {
-      return { step: 1, unshaded: value === UNSHADED, company: false };
-    }
-    if (step <= numNeighbours) {
-      return {
-        step: step + 1,
-        unshaded,
-        company: unshaded && (company || value === UNSHADED),
-      };
-    }
-    if (unshaded && !company && value !== 1) return undefined;
-    return { step: step + 1, unshaded: false, company: false };
-  },
-  accept: ({ step }) => step === numNeighbours + 2,
-  maxDepth: numNeighbours + 2,
-}, shape);
-
-// Corner cells have two orthogonal neighbours, edge cells three, the rest
-// four, so three machines cover the grid.
-const loneCellSpecs = new Map(
-  [2, 3, 4].map(n => [n, loneCell(n)]));
-
-const loneCells = gridCells.map(cell => {
-  const neighbours = graph.neighbours(cell);
-  return new NFA(
-    loneCellSpecs.get(neighbours.length), 'size-1 group holds 1',
-    shadeAt(cell), ...neighbours.map(shadeAt), cell);
+// Per-cell [digit, VL, VD] tie for row r:
+// shaded (VL=0) => VD=0; unshaded 1 => VL=r and VD=1; unshaded >1 => VD>=2.
+const rowRootSpecs = Array.from({ length: 9 }, (_, i) => {
+  const rowNum = i + 1;
+  return NFA.encodeSpec({
+    startState: { phase: 'G', isOne: false },
+    transition: (s, v) => {
+      if (s.phase === 'G') return { phase: 'L', isOne: v === 1 };
+      if (s.phase === 'L') {
+        if (v === 0) return { phase: 'D', req: 'ZERO' };
+        if (s.isOne) return v === rowNum ? { phase: 'D', req: 'ONE' } : undefined;
+        return { phase: 'D', req: 'GE2' };
+      }
+      if (s.phase === 'D') {
+        if (s.req === 'ZERO') return v === 0 ? { phase: 'DONE' } : undefined;
+        if (s.req === 'ONE') return v === 1 ? { phase: 'DONE' } : undefined;
+        if (s.req === 'GE2') return v >= 2 ? { phase: 'DONE' } : undefined;
+      }
+      return undefined;
+    },
+    accept: s => s.phase === 'DONE',
+  }, shape);
 });
+const cellRootConstraints = gridCells.map(cell => {
+  const { row } = parseCellId(cell);
+  return new NFA(
+    rowRootSpecs[row - 1],
+    'root',
+    [cell, label.at(cell), depth.at(cell)]
+  );
+});
+
+// Descent: every cell with VD >= 2 has an orthogonal neighbour with VD - 1,
+// proving every label-k cell reaches row k's unique 1 inside the unshaded set.
+const descentSpec = NFA.encodeSpec({
+  startState: { phase: 'SELF', need: 0 },
+  transition: (s, v) => {
+    if (s.phase === 'SELF') {
+      return v <= 1 ? { phase: 'OK', need: 0 } : { phase: 'FIND', need: v - 1 };
+    }
+    if (s.phase === 'OK') return s;
+    return v === s.need ? { phase: 'OK', need: 0 } : s;
+  },
+  accept: s => s.phase === 'OK',
+}, shape);
+const descentConstraints = gridCells.map(cell => new NFA(
+  descentSpec,
+  'descent',
+  [depth.at(cell), ...depth.at(graph.neighbours(cell))]
+));
+
+// For each group k (1..9) and digit d (1..9), scan [VS_k, VL(c1), c1, ...]
+// and require (VL === k && digit === d) to occur once if d <= VS_k, else 0.
+const interleavedLabelGrid = gridCells.flatMap(cell => [label.at(cell), cell]);
+const groupDigitConstraints = Array.from({ length: 9 }, (_, ki) => ki + 1).flatMap(k =>
+  Array.from({ length: 9 }, (_, di) => di + 1).map(d => {
+    const spec = NFA.encodeSpec({
+      startState: { phase: 'SIZE', need: 0 },
+      transition: (s, v) => {
+        if (s.phase === 'SIZE') {
+          return { phase: 'L', need: d <= v ? 1 : 0 };
+        }
+        if (s.phase === 'L') {
+          return { phase: v === k ? 'G_HIT' : 'G_SKIP', need: s.need };
+        }
+        if (s.phase === 'G_SKIP') {
+          return { phase: 'L', need: s.need };
+        }
+        if (s.phase === 'G_HIT') {
+          if (v !== d) return { phase: 'L', need: s.need };
+          return s.need === 1 ? { phase: 'L', need: 0 } : undefined;
+        }
+        return undefined;
+      },
+      accept: s => s.phase === 'L' && s.need === 0,
+    }, shape);
+    return new NFA(spec, `g${k}d${d}`, [sizeVar.cell(k), ...interleavedLabelGrid]);
+  })
+);
 
 return [
   shape,
+  gridRange,
+  shadeVar,
+  label.toVar('label'),
+  depth.toVar('depth'),
+  sizeVar,
   ...arrows,
-  ...shading,
-  ...unshadedCircles,
-  ...distinctInGroup,
-  ...loneCells,
+  shadeDomain,
+  shadePinnedUnshaded,
+  new ConnectedValues('VB', 0),
+  new ConnectedValues('VB', 1),
+  ...shadeLabelTies,
+  sameGroupHoriz,
+  sameGroupVert,
+  bfsHoriz,
+  bfsVert,
+  ...cellRootConstraints,
+  ...descentConstraints,
+  ...groupDigitConstraints,
 ];

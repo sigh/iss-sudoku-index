@@ -3,64 +3,39 @@
 // Video: https://www.youtube.com/watch?v=mpTEsEAw7hA
 // Source: https://cracking-the-cryptic.web.app/sudoku/bHfFdBNTmM
 
-// Rules encoded here (read from a frame of the video's on-screen rules
-// panel -- the payload itself carries no rules text at all):
+// Rules (from the video's on-screen rules panel; the source itself carries
+// no rules text):
 //   Divide the grid into some one-cell-wide "snakes" so that each given
 //   number represents the size of the snake that contains it. Each snake
 //   consists of at least 2 cells and must not touch itself (even
 //   diagonally). Each snake may contain any number of given numbers
 //   (including zero). Two snakes of the same length cannot share an edge.
 //
-// Reading notes:
-//  * "Divide the grid" is a full partition: every cell belongs to exactly
-//    one snake -- there is no leftover/ungrouped cell class anywhere in the
-//    rules or the payload.
-//  * A "snake" is read as an open path (a head and a tail, the ordinary
-//    meaning of the word, and how CTC's other Snake constraints always give
-//    a snake a "tail"): one-cell-wide and connected means every cell has at
-//    most 2 same-snake orthogonal neighbours. A closed loop is excluded --
-//    not by a separate clause, but because this encoding's rooted-tree
-//    construction below cannot represent one (a spanning tree has no cycle).
-//  * "Must not touch itself, even diagonally" forbids a same-snake diagonal
-//    adjacency between two cells that are not consecutive along the path --
-//    except the one diagonal pair created at every 90-degree bend (the
-//    bend's own predecessor and successor cells), which is geometrically
-//    unavoidable for any turning path and so is not a self-touch. Without
-//    this exemption no snake could ever turn.
-//  * "Share an edge" is read as orthogonal adjacency only, the vocabulary
-//    the rest of the rules already use (a snake is itself built from
-//    edge-sharing cells): two equal-length snakes may still meet at a
-//    shared corner, and two unequal-length snakes may share a full edge.
+// Readings: a snake is an open path (a head, a tail, no branching, no
+// loop); "must not touch itself (even diagonally)" exempts the one diagonal
+// pair a 90-degree bend makes between its own predecessor and successor,
+// since otherwise no snake could turn; "share an edge" is orthogonal
+// adjacency, the rules naming the diagonal case separately. Nothing is
+// omitted: the rules put no upper bound on a snake's size and none is
+// imposed here.
 //
-// Omitted: snake sizes above MAX_AREA (9) are not modelled. ISS hard-caps
-// any one Shape's value alphabet at 16 (CellGeometry.MAX_SIZE), and this
-// construction's size/depth/subtree-count overlays all have to share one
-// alphabet with a 0 sentinel -- and MAX_AREA is additionally capped here,
-// well inside that limit, at 9 (matching the printed-digit range every
-// given on this puzzle actually uses) to keep the search tractable. The
-// rules place no upper bound on an unclued snake's size, and a hand-built
-// example shows the true bound is well past either cap: row 1 in full (9
-// cells), a single connector cell down to row 3, row 3 in full the other
-// way, and so on down through rows 5, 7 and 9, is one legal 49-cell snake
-// that never touches itself. Blocker #1618 hits the identical MAX_SIZE cap
-// on another size-per-cell puzzle (Poker Fillomino, W6v-8Y6_Kkk). Every one
-// of this puzzle's 40 given numbers is a single printed digit (2-9), so
-// every *clued* snake is fully modelled regardless of either cap -- only an
-// unclued snake could exceed 9 cells and go unconstrained by this encoding.
+// Model: the board holds each cell's link mask (bits N=1 S=2 E=4 W=8, one
+// or two bits set), naming the previous/next cell(s) of its snake. Snake
+// size (2..81) and position along the snake (head = 1, tail = size) are
+// carried as residues mod 7 and mod 12 on two overlays each (lcm 84 > 81
+// cells, so every length up to the full board is uniquely represented and
+// cycles are excluded). Head coordinates broadcast along links give each
+// snake an identity for the diagonal self-touch rule, and requiring each
+// tail to follow its head in reading order fixes the orientation symmetry.
 
-const MAX_AREA = 9;
-const EMPTY = 0;
-const SIZES = Array.from({ length: MAX_AREA - 1 }, (_, i) => i + 2); // 2..9
-
-// Raw: no Sudoku layer at all (the rules never mention rows/columns/boxes,
-// and the given numbers already repeat within rows and columns). Widened to
-// 0-9 so the internal size/depth/subtree overlays below can share one
-// alphabet with the printed digits.
-const shape = new Shape('9x9', '0-9', 'Raw');
+const DIMS = '9x9';
+const shape = new Shape(DIMS, '0-15', 'Raw');
 const graph = cellGraph(shape);
 const cells = graph.cells();
+const [NUM_ROWS, NUM_COLS] = DIMS.split('x').map(Number);
+const NUM_CELLS = cells.length;
 
-// Transcribed from the payload's 40 given cells.
+// Transcribed from the 40 given numbers drawn on the 9x9 board.
 const GIVENS = [
   [1, 2, 7], [1, 3, 7], [1, 4, 4], [1, 5, 4], [1, 6, 3], [1, 7, 6], [1, 8, 6],
   [2, 1, 7], [2, 9, 4],
@@ -72,327 +47,358 @@ const GIVENS = [
   [8, 1, 7], [8, 9, 6],
   [9, 2, 2], [9, 3, 2], [9, 4, 3], [9, 5, 3], [9, 6, 3], [9, 7, 6], [9, 8, 6],
 ];
-const givenAt = new Map(GIVENS.map(([r, c, v]) => [makeCellId(r, c), v]));
 
-// The main grid carries only the printed digits and nothing else: every
-// cell's printed/blank status is a payload fact, not a solver choice, so
-// every one of the 81 cells is pinned outright.
-const boardGivens = cells.map(
-  cell => new Given(cell, givenAt.get(cell) ?? EMPTY));
+// ------------------------------------------------------------ link layer ---
 
-// ---------------------------------------------------------- snake shape ---
-
-// One size per cell: the snake containing a cell is the orthogonally
-// connected run of equal sizes containing it (see the rooted-tree
-// construction just below), so "a piece's own value is its cell count" plus
-// "equal sizes merge into one piece" together say exactly that such a run
-// has as many cells as its own value, and that two differently-rooted
-// equal-size runs can never end up orthogonally adjacent.
-const size = graph.makeOverlay('VZ');
-const sizeVar = size.toVar('snake size');
-const sizeDomain = size.makeReplicate(new Given(size.cells()[0], ...SIZES));
-const sizeGivens = GIVENS.map(
-  ([r, c, v]) => new Given(sizeVar.cell(r, c), v));
-
-// Each piece is modelled as a rooted tree over its own cells (the same
-// construction a Fillomino-style size-per-cell puzzle needs). Five
-// bookkeeping overlays carry it:
-//   parent  - ROOT, or the direction of the cell one step nearer the root;
-//   subtree - how many cells hang below this one, itself included;
-//   rootRow
-//   rootCol - which cell is the root of this cell's piece;
-//   depth   - steps from the root, counting the root as 1.
-// A root's subtree is its whole piece and equals the size written there; a
-// non-root hangs off a same-size neighbour; two same-size neighbours must
-// name the same root (so two differently-rooted equal-size pieces can never
-// be orthogonally adjacent -- the puzzle's own "two snakes of the same
-// length cannot share an edge"); and depth strictly decreases towards a
-// root, so the pointers cannot cycle -- which also rules out a snake
-// closing into a loop, with no separate clause needed.
-const ROOT = 1;
 const DIRS = [
-  // `back` is the pointer value a neighbour in this direction uses to point
-  // back at the cell we started from.
-  { code: 2, back: 3, dRow: -1, dCol: 0 },
-  { code: 3, back: 2, dRow: 1, dCol: 0 },
-  { code: 4, back: 5, dRow: 0, dCol: -1 },
-  { code: 5, back: 4, dRow: 0, dCol: 1 },
+  // `back` is the bit a neighbour in this direction uses to link back here.
+  { bit: 1, back: 2, dRow: -1, dCol: 0 },   // N
+  { bit: 2, back: 1, dRow: 1, dCol: 0 },    // S
+  { bit: 4, back: 8, dRow: 0, dCol: 1 },    // E
+  { bit: 8, back: 4, dRow: 0, dCol: -1 },   // W
 ];
-const parent = graph.makeOverlay('VP');
-const subtree = graph.makeOverlay('VS');
-const rootRow = graph.makeOverlay('VR');
-const rootCol = graph.makeOverlay('VC');
-const depth = graph.makeOverlay('VD');
-
+const popcount = mask => DIRS.filter(dir => mask & dir.bit).length;
+const isValidMask = mask => mask >= 1 && popcount(mask) <= 2;
 const neighboursOf = cell => DIRS
   .map(dir => ({ dir, other: graph.step(cell, dir.dRow, dir.dCol) }))
   .filter(entry => entry.other);
 
-// Reads [subtree(cell), then parent(n), subtree(n) for each neighbour n in a
-// fixed order]. `expected[i]` is the pointer value that makes neighbour i a
-// child of this cell. The state carries only how much of the cell's own
-// subtree count is still unaccounted for, so it never climbs past
-// MAX_AREA - 1.
-const subtreeSpecs = new Map();
-const subtreeSpec = expected => {
-  const key = expected.join('_');
-  if (!subtreeSpecs.has(key)) {
-    subtreeSpecs.set(key, NFA.encodeSpec({
-      startState: { i: -1, rem: null, child: null },
-      transition: (state, value) => {
-        if (state.i === -1) return { i: 0, rem: value - 1, child: null };
-        if (state.i >= expected.length) return undefined;
-        if (state.child === null) {
-          return { i: state.i, rem: state.rem, child: value === expected[state.i] };
-        }
-        const rem = state.child ? state.rem - value : state.rem;
-        return rem < 0 ? undefined : { i: state.i + 1, rem, child: null };
-      },
-      accept: state => state.i === expected.length && state.rem === 0,
-    }, shape));
+// Every cell belongs to a one-cell-wide snake of length >= 2: it links to
+// one or two on-grid orthogonal neighbours.
+const linkDomains = cells.map(cell => {
+  const onGrid = neighboursOf(cell).reduce((m, e) => m | e.dir.bit, 0);
+  const masks = [];
+  for (let mask = 1; mask < 16; mask++) {
+    if ((mask & ~onGrid) === 0 && popcount(mask) <= 2) masks.push(mask);
   }
-  return subtreeSpecs.get(key);
-};
-
-const subtreeSums = cells.map(cell => {
-  const neighbours = neighboursOf(cell);
-  return new NFA(
-    subtreeSpec(neighbours.map(entry => entry.dir.back)),
-    'subtree size',
-    subtree.at(cell),
-    ...neighbours.flatMap(
-      ({ other }) => [parent.at(other), subtree.at(other)]));
+  return new Given(cell, ...masks);
 });
 
-// Reads [size(a), size(b), label(a), label(b)] for one orthogonal edge:
-// neighbours of the same size are in the same piece and so must name the
-// same root. Used once for the root's row and once for its column.
-const rootEdgeSpec = NFA.encodeSpec({
-  startState: { phase: 0 },
-  transition: (state, value) => {
-    if (state.phase === 0) return { phase: 1, mine: value };
-    if (state.phase === 1) return { phase: 2, same: value === state.mine };
-    if (state.phase === 2) return { phase: 3, same: state.same, label: value };
-    if (state.phase === 3) {
-      return (!state.same || value === state.label) ? { phase: 4 } : undefined;
-    }
-    return undefined;
-  },
-  accept: state => state.phase === 4,
-}, shape);
+// --------------------------------------------------------- residue layers ---
 
-// Reads [size(a), size(b), depth(a), depth(b)]: within a piece no step may
-// change the distance to the root by more than one, which is what makes
-// `depth` the true distance rather than any descending chain.
-const depthEdgeSpec = NFA.encodeSpec({
-  startState: { phase: 0 },
-  transition: (state, value) => {
-    if (state.phase === 0) return { phase: 1, mine: value };
-    if (state.phase === 1) return { phase: 2, same: value === state.mine };
-    if (state.phase === 2) return { phase: 3, same: state.same, depth: value };
-    if (state.phase === 3) {
-      return (!state.same || Math.abs(value - state.depth) <= 1)
-        ? { phase: 4 } : undefined;
-    }
-    return undefined;
-  },
-  accept: state => state.phase === 4,
-}, shape);
+const MOD_A = 7;
+const MOD_B = 12;  // coprime with MOD_A; MOD_A * MOD_B = 84 > NUM_CELLS (81)
+
+const sizeA = graph.makeOverlay('VS');
+const sizeB = graph.makeOverlay('VT');
+const sizeVarA = sizeA.toVar(`snake size mod ${MOD_A}`);
+const sizeVarB = sizeB.toVar(`snake size mod ${MOD_B}`);
+const posA = graph.makeOverlay('VP');
+const posB = graph.makeOverlay('VQ');
+const headRow = graph.makeOverlay('VR');
+const headCol = graph.makeOverlay('VC');
+
+const range = (lo, hi) => Array.from({ length: hi - lo + 1 }, (_, i) => lo + i);
+const domains = [
+  sizeA.makeReplicate(new Given(sizeA.cells()[0], ...range(0, MOD_A - 1))),
+  sizeB.makeReplicate(new Given(sizeB.cells()[0], ...range(0, MOD_B - 1))),
+  posA.makeReplicate(new Given(posA.cells()[0], ...range(0, MOD_A - 1))),
+  posB.makeReplicate(new Given(posB.cells()[0], ...range(0, MOD_B - 1))),
+  headRow.makeReplicate(new Given(headRow.cells()[0], ...range(1, NUM_ROWS))),
+  headCol.makeReplicate(new Given(headCol.cells()[0], ...range(1, NUM_COLS))),
+];
+
+// A residue pair (a, b) names the unique n in 1..84 with n = a (mod 7) and
+// n = b (mod 12). Restricting sizes to 2..81 and positions to 1..81 forbids
+// wrap-around across 82..84 (including (0, 0) = 84).
+const LIFT = new Map();
+for (let n = 1; n <= MOD_A * MOD_B; n++) LIFT.set(`${n % MOD_A}_${n % MOD_B}`, n);
+const lift = (a, b) => LIFT.get(`${a}_${b}`);
+const sizeKey = Pair.fnToKey((a, b) => lift(a, b) >= 2 && lift(a, b) <= NUM_CELLS, shape);
+const posKey = Pair.fnToKey((a, b) => lift(a, b) >= 1 && lift(a, b) <= NUM_CELLS, shape);
+const residueRanges = cells.flatMap(cell => [
+  new Pair(sizeKey, `snake size in 2..${NUM_CELLS}`, sizeA.at(cell), sizeB.at(cell)),
+  new Pair(posKey, `position in 1..${NUM_CELLS}`, posA.at(cell), posB.at(cell)),
+]);
+
+// Each given number is the size of the snake containing its cell.
+const sizeGivens = GIVENS.flatMap(([r, c, v]) => [
+  new Given(sizeVarA.cell(r, c), v % MOD_A),
+  new Given(sizeVarB.cell(r, c), v % MOD_B),
+]);
+
+// ------------------------------------------------------ orthogonal edges ---
 
 const edges = cells.flatMap(cell => DIRS
   .filter(dir => dir.dRow > 0 || dir.dCol > 0)   // each edge once
   .flatMap(dir => {
     const other = graph.step(cell, dir.dRow, dir.dCol);
-    return other ? [{ cell, other }] : [];
+    return other ? [{ cell, other, dir }] : [];
   }));
 
-const pieceEdges = edges.flatMap(({ cell, other }) => [
-  new NFA(rootEdgeSpec, 'same piece root row',
-    size.at(cell), size.at(other), rootRow.at(cell), rootRow.at(other)),
-  new NFA(rootEdgeSpec, 'same piece root column',
-    size.at(cell), size.at(other), rootCol.at(cell), rootCol.at(other)),
-  new NFA(depthEdgeSpec, 'depth changes by one',
-    size.at(cell), size.at(other), depth.at(cell), depth.at(other)),
-]);
-
-// Reads [size(cell), size(other), depth(cell), depth(other)] and rejects
-// the case where `other` could have served as the parent. Placed on the
-// earlier directions of each branch, it makes the parent the first
-// eligible neighbour in DIRS order, so the tree is fixed by the piece
-// rather than chosen.
-const notParentSpec = NFA.encodeSpec({
-  startState: { phase: 0 },
-  transition: (state, value) => {
-    if (state.phase === 0) return { phase: 1, mine: value };
-    if (state.phase === 1) return { phase: 2, same: value === state.mine };
-    if (state.phase === 2) return { phase: 3, same: state.same, depth: value };
-    if (state.phase === 3) {
-      return (state.same && value === state.depth - 1) ? undefined : { phase: 4 };
-    }
-    return undefined;
-  },
-  accept: state => state.phase === 4,
-}, shape);
-
-const depthStep = Pair.fnToKey((mine, other) => other === mine - 1, shape);
-
-const parentChoice = cells.map(cell => {
-  const { row, col } = parseCellId(cell);
-  const neighbours = neighboursOf(cell);
-  return new Or([
-    new And([
-      new Given(parent.at(cell), ROOT),
-      new Given(depth.at(cell), 1),
-      new Given(rootRow.at(cell), row),
-      new Given(rootCol.at(cell), col),
-      new SameValues(2, subtree.at(cell), size.at(cell)),
-    ]),
-    ...neighbours.map(({ dir, other }, k) => new And([
-      new Given(parent.at(cell), dir.code),
-      new SameValues(2, size.at(cell), size.at(other)),
-      new SameValues(2, rootRow.at(cell), rootRow.at(other)),
-      new SameValues(2, rootCol.at(cell), rootCol.at(other)),
-      new Pair(depthStep, 'one step nearer the root',
-        depth.at(cell), depth.at(other)),
-      ...neighbours.slice(0, k).map(earlier => new NFA(
-        notParentSpec, 'earlier neighbour is not a parent',
-        size.at(cell), size.at(earlier.other),
-        depth.at(cell), depth.at(earlier.other))),
-    ])),
-  ]);
-});
-
-// Which cell of a piece carries the root is this model's choice, not the
-// puzzle's, so it is pinned to the piece's first cell in reading order: a
-// cell's root never comes after the cell itself.
-const rootOrderKeys = new Map();
-const rootOrderKey = (row, col) => {
-  const key = row + '_' + col;
-  if (!rootOrderKeys.has(key)) {
-    rootOrderKeys.set(key, Pair.fnToKey(
-      (r, c) => r < row || (r === row && c <= col), shape));
+// Reads [link(a), link(b), sizeA(a), sizeB(a), sizeA(b), sizeB(b),
+// posA(a), posB(a), posA(b), posB(b)] for one edge. Linked cells must agree
+// bidirectionally, share size residues, and have positions one apart with
+// the same +1/-1 sign on both residue layers. Unlinked orthogonal neighbours
+// must have different sizes, which simultaneously enforces "two snakes of
+// the same length cannot share an edge" and orthogonal no-self-touch.
+const edgeSpecs = new Map();
+const edgeSpec = (bitAB, bitBA) => {
+  const key = `${bitAB}_${bitBA}`;
+  if (!edgeSpecs.has(key)) {
+    edgeSpecs.set(key, NFA.encodeSpec({
+      startState: { i: 0 },
+      transition: (s, v) => {
+        switch (s.i) {
+          case 0: return isValidMask(v) ? { i: 1, linked: !!(v & bitAB) } : undefined;
+          case 1: return isValidMask(v) && !!(v & bitBA) === s.linked
+            ? { i: 2, linked: s.linked } : undefined;
+          case 2: return v < MOD_A ? { i: 3, linked: s.linked, a: v } : undefined;
+          case 3: return v < MOD_B ? { i: 4, linked: s.linked, a: s.a, b: v } : undefined;
+          case 4: return v < MOD_A
+            ? { i: 5, linked: s.linked, b: s.b, sameA: v === s.a } : undefined;
+          case 5: {
+            if (v >= MOD_B) return undefined;
+            const same = s.sameA && v === s.b;
+            return same === s.linked ? { i: 6, linked: s.linked } : undefined;
+          }
+          case 6:
+            if (v >= MOD_A) return undefined;
+            return s.linked ? { i: 7, linked: true, a: v } : { i: 7, linked: false };
+          case 7:
+            if (v >= MOD_B) return undefined;
+            return s.linked ? { i: 8, linked: true, a: s.a, b: v } : { i: 8, linked: false };
+          case 8: {
+            if (v >= MOD_A) return undefined;
+            if (!s.linked) return { i: 9, linked: false };
+            const d = (v - s.a + MOD_A) % MOD_A;
+            if (d !== 1 && d !== MOD_A - 1) return undefined;
+            return { i: 9, linked: true, b: s.b, step: d === 1 ? 1 : MOD_B - 1 };
+          }
+          case 9: {
+            if (v >= MOD_B) return undefined;
+            if (!s.linked) return { i: 10 };
+            return (v - s.b + MOD_B) % MOD_B === s.step ? { i: 10 } : undefined;
+          }
+          default: return undefined;
+        }
+      },
+      accept: s => s.i === 10,
+    }, shape));
   }
-  return rootOrderKeys.get(key);
+  return edgeSpecs.get(key);
 };
 
-const onBoard = Array.from({ length: 9 }, (_, i) => i + 1);
-const rootDomains = [
-  rootRow.makeReplicate(new Given(rootRow.cells()[0], ...onBoard)),
-  rootCol.makeReplicate(new Given(rootCol.cells()[0], ...onBoard)),
-  ...cells.map(cell => {
-    const { row, col } = parseCellId(cell);
-    return new Pair(rootOrderKey(row, col), 'root comes first in reading order',
-      rootRow.at(cell), rootCol.at(cell));
-  }),
-];
+const edgeRules = edges.map(({ cell, other, dir }) => new NFA(
+  edgeSpec(dir.bit, dir.back), 'linked cells are consecutive',
+  cell, other,
+  sizeA.at(cell), sizeB.at(cell), sizeA.at(other), sizeB.at(other),
+  posA.at(cell), posB.at(cell), posA.at(other), posB.at(other)));
 
-// No piece holds more than MAX_AREA cells, so neither a subtree count nor a
-// depth can exceed it.
-const counterValues = Array.from({ length: MAX_AREA }, (_, i) => i + 1);
-const counterDomains = [
-  subtree.makeReplicate(new Given(subtree.cells()[0], ...counterValues)),
-  depth.makeReplicate(new Given(depth.cells()[0], ...counterValues)),
-];
+// Reads [link(a), headRow(a), headRow(b), headCol(a), headCol(b)]: linked
+// cells belong to the same snake and share its head coordinates.
+const sameHeadSpecs = new Map();
+const sameHeadSpec = bitAB => {
+  if (!sameHeadSpecs.has(bitAB)) {
+    sameHeadSpecs.set(bitAB, NFA.encodeSpec({
+      startState: { i: 0 },
+      transition: (s, v) => {
+        switch (s.i) {
+          case 0: return isValidMask(v) ? { i: 1, linked: !!(v & bitAB) } : undefined;
+          case 1: return (v >= 1 && v <= NUM_ROWS)
+            ? { i: 2, linked: s.linked, a: v } : undefined;
+          case 2: return (v >= 1 && v <= NUM_ROWS && (!s.linked || v === s.a))
+            ? { i: 3, linked: s.linked } : undefined;
+          case 3: return (v >= 1 && v <= NUM_COLS)
+            ? { i: 4, linked: s.linked, a: v } : undefined;
+          case 4: return (v >= 1 && v <= NUM_COLS && (!s.linked || v === s.a))
+            ? { i: 5 } : undefined;
+          default: return undefined;
+        }
+      },
+      accept: s => s.i === 5,
+    }, shape));
+  }
+  return sameHeadSpecs.get(bitAB);
+};
 
-// -------------------------------------------------- path shape (degree) ---
+const sameHeadRules = edges.map(({ cell, other, dir }) => new NFA(
+  sameHeadSpec(dir.bit), 'linked cells share a head',
+  cell, headRow.at(cell), headRow.at(other), headCol.at(cell), headCol.at(other)));
 
-// A same-size orthogonal neighbour is always the same piece (rootEdgeSpec
-// above forces the merge), so counting same-size orthogonal neighbours is
-// exactly counting same-snake orthogonal neighbours. Capping it at 2 is
-// "one-cell-wide, no branching": a connected, max-degree-2 shape is a
-// simple path (a cycle is separately excluded by the rooted-tree
-// construction above, which has no representation for one).
-const degreeSpec = NFA.encodeSpec({
-  startState: { phase: 'own' },
-  transition: (state, value) => {
-    if (state.phase === 'own') return { phase: 'count', own: value, count: 0 };
-    const count = state.count + (value === state.own ? 1 : 0);
-    return count > 2 ? undefined : { phase: 'count', own: state.own, count };
-  },
-  accept: () => true,
-}, shape);
-const degrees = cells.map(cell => new NFA(degreeSpec, 'snake path degree',
-  ...size.at([cell, ...graph.neighbours(cell)])));
+// ------------------------------------------------------- per-cell rules ---
 
-// ------------------------------------------- no self-touch, except bends ---
+// Reads [link(c), posA(c), posA(n) for each on-grid neighbour n, posB(c),
+// sizeA(c), sizeB(c)]. Each cell has exactly one predecessor (linked
+// neighbour at pos - 1) unless it is the head (pos = 1), and exactly one
+// successor (linked neighbour at pos + 1) unless it is the tail (pos = size).
+// Together with edgeRules this excludes closed cycles and pins size to the
+// path's cell count.
+const cellSpecs = new Map();
+const cellSpec = dirBits => {
+  const key = dirBits.join('_');
+  if (!cellSpecs.has(key)) {
+    const k = dirBits.length;
+    const onGridMask = dirBits.reduce((m, b) => m | b, 0);
+    cellSpecs.set(key, NFA.encodeSpec({
+      startState: { i: 0 },
+      transition: (s, v) => {
+        if (s.i === 0) {
+          return isValidMask(v) && (v & ~onGridMask) === 0 ? { i: 1, mask: v } : undefined;
+        }
+        if (s.i === 1) {
+          return v < MOD_A ? { i: 2, mask: s.mask, p: v, back: 0, fwd: 0 } : undefined;
+        }
+        const j = s.i - 2;
+        if (j < k) {
+          if (v >= MOD_A) return undefined;
+          let { back, fwd } = s;
+          if (s.mask & dirBits[j]) {
+            const d = (v - s.p + MOD_A) % MOD_A;
+            if (d === 1) fwd++;
+            else if (d === MOD_A - 1) back++;
+            else return undefined;
+            if (back > 1 || fwd > 1) return undefined;
+          }
+          const next = { i: s.i + 1, p: s.p, back, fwd };
+          if (j + 1 < k) next.mask = s.mask;
+          return next;
+        }
+        if (j === k) {
+          if (v >= MOD_B) return undefined;
+          const head = s.p === 1 && v === 1;
+          if (s.back !== (head ? 0 : 1)) return undefined;
+          return { i: s.i + 1, pA: s.p, pB: v, fwd: s.fwd };
+        }
+        if (j === k + 1) {
+          if (v >= MOD_A) return undefined;
+          return { i: s.i + 1, pB: s.pB, fwd: s.fwd, sameA: v === s.pA };
+        }
+        if (j === k + 2) {
+          if (v >= MOD_B) return undefined;
+          const tail = s.sameA && v === s.pB;
+          return s.fwd === (tail ? 0 : 1) ? { i: s.i + 1 } : undefined;
+        }
+        return undefined;
+      },
+      accept: s => s.i === k + 5,
+    }, shape));
+  }
+  return cellSpecs.get(key);
+};
 
-// For a diagonal pair (A, B): if they are the same piece (same root), that
-// piece can only reach both A and B through one of the two cells (K1, K2)
-// orthogonally adjacent to both -- and only if that cell is genuinely a
-// bend joining them (same size as both A and B, hence same piece as both,
-// by the same-size-merges rule above). That is exactly the one diagonal
-// pair every 90-degree turn creates; any other same-piece diagonal pair is
-// a real self-touch and is rejected. Different pieces are never restricted
-// here (only a *self*-touch is read), matching "share an edge" being
-// orthogonal-only in the rules.
-//
-// Reads, in order: size(A), size(B), size(K1), size(K2), rootRow(A),
-// rootCol(A), rootRow(B), rootCol(B). The state keeps only what later
-// phases still need (e.g. size(A)/size(B) are dropped once both turn
-// checks are done), so it never grows past a few hundred reachable states.
-const selfTouchSpec = NFA.encodeSpec({
-  startState: { phase: 0 },
-  transition: (state, value) => {
-    switch (state.phase) {
-      case 0: return { phase: 1, sA: value };
-      case 1: return { phase: 2, sA: state.sA, sB: value };
-      case 2: return {
-        phase: 3, sA: state.sA, sB: state.sB,
-        turn1: value === state.sA && value === state.sB,
-      };
-      case 3: {
-        const turn2 = value === state.sA && value === state.sB;
-        return { phase: 4, turnEither: state.turn1 || turn2 };
+const cellRules = cells.map(cell => {
+  const neighbours = neighboursOf(cell);
+  return new NFA(
+    cellSpec(neighbours.map(entry => entry.dir.bit)), 'head, body or tail',
+    cell, posA.at(cell), ...neighbours.map(entry => posA.at(entry.other)),
+    posB.at(cell), sizeA.at(cell), sizeB.at(cell));
+});
+
+// Reads [posA(c), posB(c), headRow(c), headCol(c)]: a head cell (pos = 1)
+// records its own (row, col) as the snake's head identity.
+const headRules = cells.map(cell => {
+  const { row, col } = parseCellId(cell);
+  return new NFA(NFA.encodeSpec({
+    startState: { i: 0 },
+    transition: (s, v) => {
+      switch (s.i) {
+        case 0: return v < MOD_A ? { i: 1, head: v === 1 } : undefined;
+        case 1: return v < MOD_B ? { i: 2, head: s.head && v === 1 } : undefined;
+        case 2: return (v >= 1 && v <= NUM_ROWS && (!s.head || v === row))
+          ? { i: 3, head: s.head } : undefined;
+        case 3: return (v >= 1 && v <= NUM_COLS && (!s.head || v === col))
+          ? { i: 4 } : undefined;
+        default: return undefined;
       }
-      case 4: return { phase: 5, turnEither: state.turnEither, rrA: value };
-      case 5: return {
-        phase: 6, turnEither: state.turnEither, rrA: state.rrA, rcA: value,
-      };
-      case 6: return {
-        phase: 7, turnEither: state.turnEither, rcA: state.rcA,
-        rowSame: value === state.rrA,
-      };
-      case 7: {
-        const samePiece = state.rowSame && state.rcA === value;
-        return { phase: 8, ok: !samePiece || state.turnEither };
-      }
-      default: return undefined;
-    }
-  },
-  accept: state => state.phase === 8 && state.ok,
-}, shape);
+    },
+    accept: s => s.i === 4,
+  }, shape), 'head names itself',
+  posA.at(cell), posB.at(cell), headRow.at(cell), headCol.at(cell));
+});
 
-// Each 2x2 block contributes its two diagonals; walking only the
-// down-right and down-left offsets from every cell covers each diagonal
-// pair exactly once, and both corner cells (K1, K2) always exist whenever
-// the diagonal pair itself does (the 2x2 block is then fully on-grid).
-const DIAGS = [[1, 1], [1, -1]];
-const selfTouch = cells.flatMap(cell => DIAGS.flatMap(([dR, dC]) => {
-  const other = graph.step(cell, dR, dC);
+// Reads [posA(c), posB(c), sizeA(c), sizeB(c), headRow(c), headCol(c)]: a
+// snake's head must precede its tail in reading order, pinning the choice
+// of orientation that the model introduces.
+const tailRules = cells.map(cell => {
+  const { row, col } = parseCellId(cell);
+  return new NFA(NFA.encodeSpec({
+    startState: { i: 0 },
+    transition: (s, v) => {
+      switch (s.i) {
+        case 0: return v < MOD_A ? { i: 1, a: v } : undefined;
+        case 1: return v < MOD_B ? { i: 2, a: s.a, b: v } : undefined;
+        case 2: return v < MOD_A ? { i: 3, b: s.b, sameA: v === s.a } : undefined;
+        case 3: return v < MOD_B ? { i: 4, tail: s.sameA && v === s.b } : undefined;
+        case 4:
+          if (v < 1 || v > NUM_ROWS) return undefined;
+          if (!s.tail) return { i: 5, tail: false };
+          if (v > row) return undefined;
+          return { i: 5, tail: true, sameRow: v === row };
+        case 5:
+          if (v < 1 || v > NUM_COLS) return undefined;
+          if (!s.tail) return { i: 6 };
+          return (!s.sameRow || v < col) ? { i: 6 } : undefined;
+        default: return undefined;
+      }
+    },
+    accept: s => s.i === 6,
+  }, shape), 'head comes before tail in reading order',
+  posA.at(cell), posB.at(cell), sizeA.at(cell), sizeB.at(cell),
+  headRow.at(cell), headCol.at(cell));
+});
+
+// ------------------------------------------------------- diagonal touch ---
+
+// One machine per diagonal pair (A, B), with K1 and K2 the two cells
+// orthogonally adjacent to both, reading [headRow(A), headCol(A),
+// headRow(B), headCol(B), link(K1), link(K2)]. Two cells of one snake (same
+// head) may be diagonal only across a 90-degree bend: K1 or K2 links to both
+// of them (since degree <= 2, A-K-B is then consecutive along the snake).
+const diagSpecs = new Map();
+const diagSpec = (needK1, needK2) => {
+  const key = `${needK1}_${needK2}`;
+  if (!diagSpecs.has(key)) {
+    diagSpecs.set(key, NFA.encodeSpec({
+      startState: { i: 0 },
+      transition: (s, v) => {
+        switch (s.i) {
+          case 0: return (v >= 1 && v <= NUM_ROWS) ? { i: 1, r: v } : undefined;
+          case 1: return (v >= 1 && v <= NUM_COLS) ? { i: 2, r: s.r, c: v } : undefined;
+          case 2: return (v >= 1 && v <= NUM_ROWS) ? { i: 3, c: s.c, same: v === s.r } : undefined;
+          case 3: return (v >= 1 && v <= NUM_COLS) ? { i: 4, same: s.same && v === s.c } : undefined;
+          case 4: return isValidMask(v) ? { i: 5, ok: !s.same || v === needK1 } : undefined;
+          case 5: return isValidMask(v) && (s.ok || v === needK2) ? { i: 6 } : undefined;
+          default: return undefined;
+        }
+      },
+      accept: s => s.i === 6,
+    }, shape));
+  }
+  return diagSpecs.get(key);
+};
+
+// Down-right and down-left steps from every cell visit each diagonal pair
+// once, with both corner cells K1 (below A) and K2 (beside A) on the grid.
+const N = 1, S = 2, E = 4, W = 8;
+const diagonalRules = cells.flatMap(cell => [1, -1].flatMap(dCol => {
+  const other = graph.step(cell, 1, dCol);
   if (!other) return [];
-  const k1 = graph.step(cell, dR, 0);
-  const k2 = graph.step(cell, 0, dC);
-  return [new NFA(selfTouchSpec, 'snake self-touch (diagonal, turn-exempt)',
-    size.at(cell), size.at(other), size.at(k1), size.at(k2),
-    rootRow.at(cell), rootCol.at(cell), rootRow.at(other), rootCol.at(other))];
+  const k1 = graph.step(cell, 1, 0);
+  const k2 = graph.step(cell, 0, dCol);
+  const needK1 = N | (dCol > 0 ? E : W);
+  const needK2 = S | (dCol > 0 ? W : E);
+  return [new NFA(diagSpec(needK1, needK2), 'snake touches itself only at a bend',
+    headRow.at(cell), headCol.at(cell), headRow.at(other), headCol.at(other),
+    k1, k2)];
 }));
 
 return [
   shape,
-  sizeVar,
-  parent.toVar('parent pointer'),
-  subtree.toVar('subtree size'),
-  rootRow.toVar('root row'),
-  rootCol.toVar('root column'),
-  depth.toVar('depth from root'),
-  ...boardGivens,
-  sizeDomain,
+  sizeVarA,
+  sizeVarB,
+  posA.toVar(`position along snake mod ${MOD_A}`),
+  posB.toVar(`position along snake mod ${MOD_B}`),
+  headRow.toVar('head row'),
+  headCol.toVar('head column'),
+  ...linkDomains,
+  ...domains,
+  ...residueRanges,
   ...sizeGivens,
-  ...counterDomains,
-  ...rootDomains,
-  ...parentChoice,
-  ...subtreeSums,
-  ...pieceEdges,
-  ...degrees,
-  ...selfTouch,
+  ...edgeRules,
+  ...sameHeadRules,
+  ...cellRules,
+  ...headRules,
+  ...tailRules,
+  ...diagonalRules,
 ];

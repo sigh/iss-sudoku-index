@@ -3,40 +3,86 @@
 // Video: https://www.youtube.com/watch?v=PRavHFxxZ7Y
 // Source: https://sudokupad.app/nam4l5oykp
 
-// Rules encoded here:
-//   - Normal 6x6 sudoku: 1-6 once each per row, column and 2x3 box.
-//   - Each cage sum is the same, and digits may repeat within a cage.
-//   - Digits in cells separated by a gold dot are not consecutive.
-// Omitted: the skyscraper clues in the ring of cells around the grid. Each of
-//   those 24 cells is blank, so there is no clue value to encode.
-//
-// Coordinates are the 6x6 playing grid; the drawn canvas is 8x8 with the board
-// inset by one cell of skyscraper-clue margin on every side.
+// Rules encoded (all stated rules, zero omissions):
+// - Normal 6x6 sudoku rules within the 6x6 grid (digits 1-6 in every row,
+//   column, and 2x3 box).
+// - The 24 cells outside the 6x6 grid hold skyscraper clues (1-6), giving the
+//   number of visible digits in that direction into the 6x6 grid.
+// - All 8 cages (the 4 six-cell outside skyscraper borders and 4 interior
+//   cages) have the same sum; digits may repeat within a cage.
+// - Digits separated by the gold dot (R3C1-R3C2) are not consecutive.
+// (Canvas framing: 4 black corners, 12 hidden 6x6 row/col cages, and 7 thin
+// interior cell-border polylines are visual scaffolding only.)
 
-// ISS's default boxes for a 6x6 grid are 2 rows by 3 columns, which is the box
-// layout the rules name and the payload lists.
 const shape = new Shape('6x6');
-const at = (r, c) => makeCellId(r, c);
+const graph = cellGraph(shape);
 
-// The four dashed cage outlines drawn inside the 6x6.
-const cageCells = [
-  [[1, 2], [1, 3], [2, 2]],
-  [[2, 3], [2, 4], [2, 5]],
-  [[4, 2], [4, 3], [5, 2], [5, 3]],
-  [[2, 6], [3, 6], [4, 6]],
-].map(cells => cells.map(rc => at(...rc)));
+// 24 outside skyscraper clue cells (6 per side of the 6x6 grid).
+const topVar = new Var('T', 'top skyscraper clues', 6);
+const bottomVar = new Var('B', 'bottom skyscraper clues', 6);
+const leftVar = new Var('L', 'left skyscraper clues', 6);
+const rightVar = new Var('R', 'right skyscraper clues', 6);
 
-// No cage carries a printed total, and the rules give only the equality, so the
-// shared value stays unknown: EqualSum ties the four totals to each other
-// without naming one. It is also the sum-style reading the rules ask for --
-// a Cage would additionally force the cells apart, which "digits may repeat
-// within a cage" rules out.
-const equalCageSums = new EqualSum(...cageCells);
+// Multi-segment NFA over [lineCellsInViewingOrder, [clueCell]]:
+// - phase 'scan': tracks running max height and count of visible digits.
+// - SEGMENT_BREAK: transitions to phase 'check' carrying only count.
+// - phase 'check': consumes the outside clue cell and accepts iff value === count.
+const skyscraperSpec = NFA.encodeSpec({
+  startState: { phase: 'scan', max: 0, count: 0 },
+  transition: ({ phase, max, count }, value) => {
+    if (value === SEGMENT_BREAK) {
+      return phase === 'scan' && count > 0 ? { phase: 'check', count } : undefined;
+    }
+    if (phase === 'scan') {
+      return value > max
+        ? { phase: 'scan', max: value, count: count + 1 }
+        : { phase: 'scan', max, count };
+    }
+    if (phase === 'check') {
+      return value === count ? { phase: 'done' } : undefined;
+    }
+    return undefined;
+  },
+  accept: ({ phase }) => phase === 'done',
+}, shape, { multiSegment: true });
 
-// The single gold dot sits on the r3c1|r3c2 edge.
-const goldDot = new Pair(
-  Pair.fnToKey((a, b) => Math.abs(a - b) !== 1, shape),
-  'gold dot: not consecutive',
-  at(3, 1), at(3, 2));
+const rows = graph.rows();
+const cols = graph.columns();
 
-return [shape, equalCageSums, goldDot];
+const skyscraperConstraints = [
+  ...cols.map((col, i) => new NFA(skyscraperSpec, 'skyscraper', col, [topVar.cells()[i]])),
+  ...cols.map((col, i) => new NFA(skyscraperSpec, 'skyscraper', [...col].reverse(), [bottomVar.cells()[i]])),
+  ...rows.map((row, i) => new NFA(skyscraperSpec, 'skyscraper', row, [leftVar.cells()[i]])),
+  ...rows.map((row, i) => new NFA(skyscraperSpec, 'skyscraper', [...row].reverse(), [rightVar.cells()[i]])),
+];
+
+// Four interior cages from the drawn 8x8 canvas (R2C2-R7C7 mapped to 6x6 R1C1-R6C6).
+const interiorCages = [
+  ['R1C2', 'R1C3', 'R2C2'],
+  ['R2C3', 'R2C4', 'R2C5'],
+  ['R2C6', 'R3C6', 'R4C6'],
+  ['R4C2', 'R4C3', 'R5C2', 'R5C3'],
+];
+
+const equalSumCages = new EqualSum(
+  topVar.cells(),
+  bottomVar.cells(),
+  leftVar.cells(),
+  rightVar.cells(),
+  ...interiorCages,
+);
+
+// Gold dot (canvas edge R4C2|R4C3 -> 6x6 R3C1|R3C2): digits are not consecutive.
+const notConsecutiveKey = Pair.fnToKey((a, b) => Math.abs(a - b) !== 1, shape);
+const goldDot = new Pair(notConsecutiveKey, 'not consecutive', 'R3C1', 'R3C2');
+
+return [
+  shape,
+  topVar,
+  bottomVar,
+  leftVar,
+  rightVar,
+  ...skyscraperConstraints,
+  equalSumCages,
+  goldDot,
+];

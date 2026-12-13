@@ -1,34 +1,45 @@
-// Title: A Sudoku Of The Highest Quali-T !
-// Author: Aad van de Wetering
+// Title: T Sudoku
+// Author: Aad Van De Wetering
 // Video: https://www.youtube.com/watch?v=YE8CvrCqPKs
 // Source: https://cracking-the-cryptic.web.app/sudoku/m3mg9FJm8B
-//
-// Normal sudoku rules apply: rows, columns and the standard 3x3 boxes -- the
-// payload's own regions are exactly the nine boxes, so no Jigsaw is needed.
-//
-// Ten cells are drawn shaded light grey in two five-cell T-pentomino groups
-// (R3C2-R3C4 with a stem down R4C3-R5C3, and R7C6-R7C8 with a stem up
-// R6C7-R5C7). The puzzle carries no rules text at all, so what the shading
-// requires of those digits is unknown; the T rule is omitted here and only
-// the givens and standard Sudoku rules are encoded.
-//
-// Givens transcribed from the grid's filled cells.
+
+// Rules:
+// - Normal 9x9 sudoku rules apply.
+// - The two grey T shapes contain the same five different digits.
+// - A digit in a grey cell is always strictly smaller than the digit in any
+//   orthogonally adjacent white cell.
+
+const shape = new Shape('9x9');
+const graph = cellGraph(shape);
+
+// Drawn givens on the 9x9 grid.
+const givens = [
+  ['R1C6', 5], ['R1C8', 9], ['R1C9', 3],
+  ['R2C2', 8], ['R2C8', 6],
+  ['R3C6', 1], ['R3C9', 5],
+  ['R5C7', 6], ['R5C9', 1],
+  ['R6C5', 2], ['R6C9', 9],
+  ['R8C1', 4], ['R8C2', 3], ['R8C9', 2],
+].map(([cell, digit]) => new Given(cell, digit));
+
+// Light-grey 1x1 underlays forming the two T pentominoes.
+const topT = ['R3C2', 'R3C3', 'R3C4', 'R4C3', 'R5C3'];
+const bottomT = ['R5C7', 'R6C7', 'R7C6', 'R7C7', 'R7C8'];
+const greyCells = [...topT, ...bottomT];
+const greySet = new Set(greyCells);
+
+// Each grey cell is smaller than every orthogonally adjacent white cell.
+const greySmallerThanWhite = greyCells.flatMap((grey) =>
+  graph.neighbours(grey)
+    .filter((nbr) => !greySet.has(nbr))
+    .map((white) => new GreaterThan(white, grey))
+);
 
 return [
-  new Shape('9x9'),
-
-  new Given('R1C6', 5),
-  new Given('R1C8', 9),
-  new Given('R1C9', 3),
-  new Given('R2C2', 8),
-  new Given('R2C8', 6),
-  new Given('R3C6', 1),
-  new Given('R3C9', 5),
-  new Given('R5C7', 6),
-  new Given('R5C9', 1),
-  new Given('R6C5', 2),
-  new Given('R6C9', 9),
-  new Given('R8C1', 4),
-  new Given('R8C2', 3),
-  new Given('R8C9', 2),
+  shape,
+  ...givens,
+  new AllDifferent(...topT),
+  new AllDifferent(...bottomT),
+  new SameValues(2, ...topT, ...bottomT),
+  ...greySmallerThanWhite,
 ];

@@ -1,79 +1,115 @@
-// Title: Coded Killer Sudoku
+// Title: Partial Coded Killer
 // Author: Scott Strosahl
 // Video: https://www.youtube.com/watch?v=jayJVjqAS3k
 // Source: https://cracking-the-cryptic.web.app/sudoku/j2gtNR4Mg4
 
-// Normal Sudoku rules apply: 1-9 once each in every row, column and 3x3 box.
-// Killer cages: the digits in a cage are all different and add to the cage's
-// total. No total is printed as a number. Instead each cage carries a code of
-// one or two letters drawn from A-F, and a code is that total written in a
-// cipher where each letter stands for a digit: a one-letter code is a
-// one-digit total, and a two-letter code is a two-digit total whose first
-// letter is the tens digit and second letter the units digit. A panel to the
-// right of the grid lists A, B, C, D, E, F down a column with an empty cell
-// beside each one, which is where its digit is written; those six cells take
-// the same 1-9 alphabet as the grid, and are modelled here as the six
-// off-grid cells VA..VF.
-//
-// The puzzle as published states no rules in words, so two things it draws are
-// deliberately left out of this encoding:
-//  - whether the six letters must stand for six different digits. Nothing
-//    drawn ties the panel entries to each other: each letter sits in its own
-//    two-cell box with its digit, and no box or line joins the six. The
-//    encoding therefore allows two letters to share a digit.
-//  - grey shading on 22 of the 49 cage cells. Nothing gives it a meaning, and
-//    it follows no pattern of the cages: 16 cages carry one shaded cell, three
-//    carry two, and two carry none.
+// Rules: Normal killer sudoku rules apply (9x9 grid with digits 1-9 once per
+// row, column, and 3x3 box; digits in each cage do not repeat and sum to the
+// top-left total). Cage totals are coded in base 10 with letters A-F, each
+// representing a unique digit 0-9 (no leading zero on two-digit totals).
+// Even numbers within the cages are shaded (so within cages, shaded cells are
+// even and unshaded cells are odd; cells outside cages have no parity rule).
 
-const letters = ['A', 'B', 'C', 'D', 'E', 'F'];
+// Value range widened to 0-9 so letter Vars can represent decimal digit 0
+// (e.g. in two-digit totals); all 81 grid cells are restricted back to 1-9.
+const shape = new Shape('9x9', '0-9');
+const graph = cellGraph(shape);
 
-// Cages transcribed from the drawn cage outlines and their printed codes,
-// in the source's own cage order.
-const cages = [
-  [['R1C1', 'R1C2'], 'A'],
-  [['R3C1', 'R3C2'], 'A'],
-  [['R7C1', 'R8C1'], 'A'],
-  [['R2C2', 'R2C3'], 'C'],
-  [['R1C5', 'R2C5', 'R2C6'], 'EC'],
-  [['R1C7', 'R2C7', 'R3C7'], 'ED'],
-  [['R1C8', 'R1C9'], 'EA'],
-  [['R2C8', 'R3C8'], 'C'],
-  [['R4C1', 'R5C1'], 'EA'],
-  [['R4C3', 'R5C3'], 'EE'],
-  [['R4C5', 'R5C5'], 'B'],
-  [['R6C4', 'R6C5'], 'ED'],
-  [['R4C6', 'R5C6', 'R5C7'], 'EB'],
-  [['R4C7', 'R4C8'], 'B'],
-  [['R6C7', 'R6C8', 'R5C8', 'R5C9', 'R6C9'], 'FE'],
-  [['R7C2', 'R7C3'], 'C'],
-  [['R8C3', 'R8C4'], 'C'],
-  [['R7C5', 'R8C5'], 'C'],
-  [['R7C6', 'R8C6', 'R9C6'], 'EC'],
-  [['R7C7', 'R7C8'], 'C'],
-  [['R8C8', 'R8C9'], 'C'],
+const LETTERS = ['A', 'B', 'C', 'D', 'E', 'F'];
+const letterVar = new Var('L', 'coded digits A-F', LETTERS.length);
+const letterCell = Object.fromEntries(
+  LETTERS.map((ch, i) => [ch, letterVar.cell(i + 1)]),
+);
+
+// 21 coded killer cages from the drawn cage definitions.
+const CAGES = [
+  { code: 'A', cells: ['R1C1', 'R1C2'] },
+  { code: 'A', cells: ['R3C1', 'R3C2'] },
+  { code: 'A', cells: ['R7C1', 'R8C1'] },
+  { code: 'C', cells: ['R2C2', 'R2C3'] },
+  { code: 'EC', cells: ['R1C5', 'R2C5', 'R2C6'] },
+  { code: 'ED', cells: ['R1C7', 'R2C7', 'R3C7'] },
+  { code: 'EA', cells: ['R1C8', 'R1C9'] },
+  { code: 'C', cells: ['R2C8', 'R3C8'] },
+  { code: 'EA', cells: ['R4C1', 'R5C1'] },
+  { code: 'EE', cells: ['R4C3', 'R5C3'] },
+  { code: 'B', cells: ['R4C5', 'R5C5'] },
+  { code: 'ED', cells: ['R6C4', 'R6C5'] },
+  { code: 'EB', cells: ['R4C6', 'R5C6', 'R5C7'] },
+  { code: 'B', cells: ['R4C7', 'R4C8'] },
+  { code: 'FE', cells: ['R6C7', 'R6C8', 'R5C8', 'R5C9', 'R6C9'] },
+  { code: 'C', cells: ['R7C2', 'R7C3'] },
+  { code: 'C', cells: ['R8C3', 'R8C4'] },
+  { code: 'C', cells: ['R7C5', 'R8C5'] },
+  { code: 'EC', cells: ['R7C6', 'R8C6', 'R9C6'] },
+  { code: 'C', cells: ['R7C7', 'R7C8'] },
+  { code: 'C', cells: ['R8C8', 'R8C9'] },
 ];
 
-// A one-letter code is the cage total read off that letter's cell directly.
-const oneLetterTotal = (cells, code) => new EqualSum(cells, ['V' + code]);
+// 22 light-grey (#CFCFCF) shaded cells from the drawn underlays; all lie in cages.
+const SHADED_CELLS = [
+  'R1C1', 'R1C7', 'R1C8',
+  'R2C2', 'R2C8',
+  'R3C1',
+  'R4C1', 'R4C8',
+  'R5C3', 'R5C5', 'R5C9',
+  'R6C4', 'R6C5', 'R6C9',
+  'R7C1', 'R7C3', 'R7C5', 'R7C7',
+  'R8C4', 'R8C6', 'R8C8',
+  'R9C6',
+];
 
-// A two-letter code is the total read as a decimal numeral, i.e. the linear
-// equation sum(cage cells) - 10*(tens letter) - 1*(units letter) = 0. Place
-// values are taken right to left. A letter repeated in a code (EE) appears
-// twice with different coefficients, which add.
-const twoLetterTotal = (cells, code) => new Sum(
-  0, ...cells,
-  ...code.split('').reverse().map(
-    (letter, place) => ['V' + letter, -Math.pow(10, place)]));
+const shadedSet = new Set(SHADED_CELLS);
+const cageCellSet = new Set(CAGES.flatMap(({ cells }) => cells));
+const unshadedCageCells = graph.cells().filter(
+  cell => cageCellSet.has(cell) && !shadedSet.has(cell),
+);
+
+const gridDigits = [1, 2, 3, 4, 5, 6, 7, 8, 9];
+const evenDigits = [2, 4, 6, 8];
+const oddDigits = [1, 3, 5, 7, 9];
+
+// Restrict playable grid cells back to 1-9 and apply in-cage even/odd parity.
+const cellDomains = [
+  graph.makeReplicate(new Given('R1C1', ...gridDigits)),
+  graph.makeReplicate(new Given('R1C1', ...evenDigits), SHADED_CELLS),
+  graph.makeReplicate(new Given('R1C1', ...oddDigits), unshadedCageCells),
+];
+
+// Multi-digit coded totals cannot start with 0.
+const leadingLetters = [...new Set(
+  CAGES.filter(({ code }) => code.length > 1).map(({ code }) => code[0]),
+)];
+const leadingNonZero = leadingLetters.map(
+  ch => new Given(letterCell[ch], ...gridDigits),
+);
+
+// Encode each coded cage total: single-letter totals as EqualSum, two-letter
+// base-10 totals as a linear Sum equation sum(cells) - value(code) = 0.
+const codeTerms = code => {
+  const coeffs = new Map();
+  for (let i = 0; i < code.length; i++) {
+    const ch = code[i];
+    const place = 10 ** (code.length - 1 - i);
+    coeffs.set(ch, (coeffs.get(ch) || 0) - place);
+  }
+  return [...coeffs.entries()].map(([ch, coeff]) => [letterCell[ch], coeff]);
+};
+
+const cageSums = CAGES.map(({ code, cells }) => (
+  code.length === 1
+    ? new EqualSum(cells, [letterCell[code]])
+    : new Sum(0, ...cells, ...codeTerms(code))
+));
+
+const cageAllDiffs = CAGES.map(({ cells }) => new Cage(0, ...cells));
 
 return [
-  new Shape('9x9'),
-  ...letters.map(letter => new Var(letter, 'code letter ' + letter, 1)),
-  // Cage total 0 is "no printed total", leaving the all-different half of the
-  // killer rule; the sum half is the coded equation beside it.
-  ...cages.flatMap(([cells, code]) => [
-    new Cage(0, ...cells),
-    code.length === 1
-      ? oneLetterTotal(cells, code)
-      : twoLetterTotal(cells, code),
-  ]),
+  shape,
+  letterVar,
+  new AllDifferent(...letterVar.cells()),
+  ...leadingNonZero,
+  ...cellDomains,
+  ...cageSums,
+  ...cageAllDiffs,
 ];

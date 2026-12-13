@@ -3,172 +3,50 @@
 // Video: https://www.youtube.com/watch?v=ZsqBqEUYnpk
 // Source: https://sudokupad.app/9rwnig6n8g
 
-// Normal sudoku, no givens. The solver must find one snaking line through cell
-// centres joining two cells; it steps orthogonally or diagonally, never
-// branches, and never crosses itself. An arrow digit counts the cells in its
-// ray, excluding its own cell, that are NOT on the line. A cage clue totals
-// only the cage digits that are NOT on the line, and cage digits do not repeat.
+// Rules encoded below:
+//   Normal sudoku. Draw a single snaking line connecting two cells (to be
+//   discovered) that forms a palindrome (its digit sequence reads the same in
+//   either direction). The line passes through cell centres and may move both
+//   orthogonally and diagonally, but may not branch or cross itself.
+//   ARROWS: A digit on an arrow counts how many cells it sees in the indicated
+//   direction that are NOT ON the palindrome (excluding the arrow cell).
+//   CAGES: Digits in a cage do not repeat, and the corner clue is the sum of
+//   any digits in the cage that are NOT ON the palindrome.
+// Nothing is omitted.
 //
-// OMITTED: the line's digits must read as a palindrome. That relates the cells
-// at mirrored positions along a route the solver is still discovering, and no
-// ISS construction pairs two arbitrary cells by their positions along an
-// unknown path. Everything else above is encoded.
-//
-// The value range is widened to 16 so the Var layers can carry line state; the
-// 81 grid cells are pinned back to 1-9 below. Two position counters with
-// coprime moduli (lcm 165 > 81 cells) are what forbid a closed loop of steps
-// beside the line: in/out degree alone admits one.
-const NV = 16;
-const MOD_A = 15, MOD_B = 11;
-const OFF_POS = 1;                   // counter value for a cell the line misses
-const START_POS = 2;                 // counter value of the line's first cell
-const UNUSED = 1, FWD = 2, BWD = 3;  // step values: unused, a->b, b->a
-const OFF = 1, START = 2, MID = 3, END = 4;  // a cell's role on the line
+// Model:
+//   The path lives on explicit edge Vars -- horizontal (VEH), vertical (VEV),
+//   and one per 2x2 block for both diagonals (VED) -- so two path cells may be
+//   adjacent without being joined, while a single 2x2 diagonal Var forbids the
+//   two diagonals of a block from crossing. Each on-path cell holds a level K
+//   equal to its distance in cells from the nearer endpoint, split base-7
+//   across VH and VL. Level 1 sits exclusively on the two degree-1 endpoints;
+//   joined cells differ by at most 1 level, and every interior cell (K >= 2)
+//   has a joined neighbour at level K - 1. That excludes all closed cycles (a
+//   cycle's minimum-level cell would lack a lower neighbour) and pins K(i) =
+//   min(i, L + 1 - i) along the single path (for both odd and even lengths),
+//   so two cells share a level iff they are palindrome mirror partners.
 
-const shape = new Shape('9x9', NV);
-const graph = cellGraph(shape);
+const NV = 9;
+const OFF = 1, END = 2, BODY = 3;         // VS: cell membership
+const E_OFF = 1, E_ON = 2;                // VEH, VEV: orthogonal edge active
+const D_NONE = 1, D_BACK = 2, D_SLASH = 3; // VED: 2x2 block diagonal (\ or /)
+const BASE = 7;                           // K = BASE * (VH - 1) + VL
+const MAX_LEVEL = 41;                     // ceil(81 / 2) covers any path length 2..81
+const MAX_HIGH = Math.ceil(MAX_LEVEL / BASE);
+const NO_LEVEL = 9;                       // VH/VL value for off-path cells
+
+const graph = cellGraph('9x9');
 const gridCells = graph.cells();
-const role = graph.makeOverlay('VR');
-const posA = graph.makeOverlay('VA');
-const posB = graph.makeOverlay('VB');
+const membership = graph.makeOverlay('VS');
+const levelHigh = graph.makeOverlay('VH');
+const levelLow = graph.makeOverlay('VL');
+// Orthogonal edges indexed by top/left cell; 2x2 diagonals by top-left cell.
+const hStep = new Var('EH', 'horizontal path edges', '9x8');
+const vStep = new Var('EV', 'vertical path edges', '8x9');
+const dStep = new Var('ED', 'diagonal path edges', '8x8');
 
-// --- Step variables -------------------------------------------------------
-// One Var per king-move adjacency, recording whether the line uses that step
-// and in which direction. Sharing one variable between the two cells is what
-// makes the two ends agree; the direction is what the counters need.
-const STEP_DIRS = [[0, 1], [1, 0], [1, 1], [1, -1]];
-const steps = [];
-const stepsAt = new Map(gridCells.map(cell => [cell, []]));
-for (const cell of gridCells) {
-  for (const [dR, dC] of STEP_DIRS) {
-    const other = graph.step(cell, dR, dC);
-    if (!other) continue;
-    const id = 'VS' + (steps.length + 1);
-    steps.push({ id, a: cell, b: other });
-    stepsAt.get(cell).push({ id, out: FWD, in: BWD });
-    stepsAt.get(other).push({ id, out: BWD, in: FWD });
-  }
-}
-const stepIndex = new Map(steps.map(s => [s.a + '|' + s.b, s]));
-const stepBetween = (p, q) => stepIndex.get(p + '|' + q) || stepIndex.get(q + '|' + p);
-
-const memo = new Map();
-const cached = (key, build) => {
-  if (!memo.has(key)) memo.set(key, build());
-  return memo.get(key);
-};
-
-// --- Line shape -----------------------------------------------------------
-// Per-cell machine: reads the cell's role, its two counters, then every step it
-// is an endpoint of. The role fixes the degrees -- an off-line cell touches no
-// step, an endpoint is left or entered but not both, an interior cell is
-// entered once and left once -- and ties the counters to membership, pinning
-// the line's first cell to START_POS so the numbering cannot rotate freely.
-function cellNFA(incident) {
-  const sig = 'cell|' + incident.map(s => s.in + '/' + s.out).join(',');
-  return cached(sig, () => NFA.encodeSpec({
-    startState: { k: 0 },
-    transition: (s, value) => {
-      if (s.k === 0) {
-        if (value > END) return undefined;
-        return { k: 1, role: value };
-      }
-      if (s.k === 1 || s.k === 2) {
-        if (s.role === OFF) { if (value !== OFF_POS) return undefined; }
-        else if (s.role === START) { if (value !== START_POS) return undefined; }
-        else if (value === OFF_POS) return undefined;
-        return { ...s, k: s.k + 1, in: 0, out: 0 };
-      }
-      const step = incident[s.k - 3];
-      if (step === undefined) return undefined;
-      let { in: nIn, out: nOut } = s;
-      if (value === step.in) nIn++;
-      else if (value === step.out) nOut++;
-      else if (value !== UNUSED) return undefined;
-      if (nIn > 1 || nOut > 1) return undefined;
-      return { ...s, k: s.k + 1, in: nIn, out: nOut };
-    },
-    accept: s => {
-      if (s.k !== 3 + incident.length) return false;
-      if (s.role === OFF) return s.in === 0 && s.out === 0;
-      if (s.role === START) return s.in === 0 && s.out === 1;
-      if (s.role === END) return s.in === 1 && s.out === 0;
-      return s.in === 1 && s.out === 1;
-    },
-  }, NV));
-}
-const lineShape = gridCells.map(cell => new NFA(
-  cellNFA(stepsAt.get(cell)), 'line-cell',
-  role.at(cell), posA.at(cell), posB.at(cell),
-  ...stepsAt.get(cell).map(s => s.id)));
-
-// One line, not several: exactly one cell is the first. Every other on-line
-// cell is entered exactly once, so the number of last cells matches it.
-const oneStart = new NFA(NFA.encodeSpec({
-  startState: { count: 0 },
-  transition: (s, value) =>
-    value === START ? (s.count === 1 ? undefined : { count: 1 }) : s,
-  accept: s => s.count === 1,
-}, NV), 'one line', ...role.at(gridCells));
-
-// A used step advances both counters by one along the direction of travel, so
-// any closed loop of steps would have to have length 0 mod 15 and mod 11.
-const nextPos = (v, mod) => 2 + ((v - 2 + 1) % mod);
-const counterNFA = mod => cached('counter' + mod, () => NFA.encodeSpec({
-  startState: { k: 0 },
-  transition: (s, value) => {
-    if (s.k === 0) return { k: 1, dir: value };
-    if (s.k === 1) return { k: 2, dir: s.dir, a: value };
-    if (s.k !== 2) return undefined;
-    if (s.dir === UNUSED) return { done: true };
-    if (s.a === OFF_POS || value === OFF_POS) return undefined;
-    if (s.dir === FWD) return value === nextPos(s.a, mod) ? { done: true } : undefined;
-    return s.a === nextPos(value, mod) ? { done: true } : undefined;
-  },
-  accept: s => s.done === true,
-}, NV));
-const counters = steps.flatMap(s => [
-  new NFA(counterNFA(MOD_A), 'line-order', s.id, posA.at(s.a), posA.at(s.b)),
-  new NFA(counterNFA(MOD_B), 'line-order', s.id, posB.at(s.a), posB.at(s.b)),
-]);
-
-// The two diagonal steps of a 2x2 square cross at its centre corner, and the
-// line may not cross itself.
-const noCrossKey = Pair.fnToKey((x, y) => x === UNUSED || y === UNUSED, NV);
-const noCross = gridCells.flatMap(topLeft => {
-  const topRight = graph.step(topLeft, 0, 1);
-  const bottomLeft = graph.step(topLeft, 1, 0);
-  const bottomRight = graph.step(topLeft, 1, 1);
-  return bottomRight ? [new Pair(noCrossKey, 'no-crossing',
-    stepBetween(topLeft, bottomRight).id, stepBetween(topRight, bottomLeft).id)] : [];
-});
-
-// --- Arrows ---------------------------------------------------------------
-// Transcribed from the ten small arrows drawn inside cells; each gives the cell
-// it sits in and the direction it points.
-const ARROWS = [
-  ['R7C5', 0, 1], ['R7C6', 0, 1], ['R7C3', 0, 1], ['R8C3', 0, 1],
-  ['R4C3', 1, 0], ['R1C2', 1, 0], ['R7C8', 0, -1], ['R7C9', 0, -1],
-  ['R1C7', 0, -1], ['R1C1', 1, 0],
-];
-// Reads the arrow digit, then the role of every cell of its ray, and counts the
-// off-line ones. "Sees" is the whole ray to the grid edge: nothing in the rules
-// blocks the view, and the only stated exclusion is the arrow cell itself.
-const arrowNFA = cached('arrow', () => NFA.encodeSpec({
-  startState: { k: 0 },
-  transition: (s, value) => {
-    if (s.k === 0) return { k: 1, target: value, count: 0 };
-    const count = s.count + (value === OFF ? 1 : 0);
-    return count > s.target ? undefined : { ...s, count };
-  },
-  accept: s => s.k === 1 && s.count === s.target,
-}, NV));
-const arrows = ARROWS.map(([cell, dR, dC]) => new NFA(
-  arrowNFA, 'arrow off-line count',
-  cell, ...role.at(graph.ray(cell, dR, dC).slice(1))));
-
-// --- Cages ----------------------------------------------------------------
-// Transcribed from the thirteen drawn cages and their top-left totals.
+// Drawn cages (total, cells), transcribed from the printed grid.
 const CAGES = [
   [43, ['R4C7', 'R4C8', 'R4C9', 'R5C7', 'R5C8', 'R5C9', 'R6C7', 'R6C8', 'R6C9']],
   [15, ['R7C5', 'R7C6', 'R8C6']],
@@ -184,42 +62,281 @@ const CAGES = [
   [12, ['R8C8', 'R8C9', 'R9C8']],
   [11, ['R9C1', 'R9C2']],
 ];
-// Reads each cage cell as a (digit, role) pair and totals the off-line digits.
-const cageNFA = target => cached('cage' + target, () => NFA.encodeSpec({
-  startState: { k: 0, sum: 0 },
-  transition: (s, value) => {
-    if (s.k === 0) return { ...s, k: 1, digit: value };
-    const sum = s.sum + (value === OFF ? s.digit : 0);
-    return sum > target ? undefined : { k: 0, sum };
-  },
-  accept: s => s.k === 0 && s.sum === target,
-}, NV));
-const cageSums = CAGES.map(([target, cells]) => new NFA(
-  cageNFA(target), 'off-line cage total ' + target,
-  ...cells.flatMap(cell => [cell, role.at(cell)])));
 
-// Only the 41 cage holds cells that no single row, column or box already keeps
-// distinct; the other twelve cages get their non-repeat rule from sudoku.
-const cageDistinct = new AllDifferent(...CAGES[3][1]);
+// Drawn single-cell arrows (cell, [dRow, dCol]), transcribed from the printed grid.
+const ARROWS = [
+  ['R7C5', [0, 1]],
+  ['R7C6', [0, 1]],
+  ['R7C3', [0, 1]],
+  ['R8C3', [0, 1]],
+  ['R4C3', [1, 0]],
+  ['R1C2', [1, 0]],
+  ['R7C8', [0, -1]],
+  ['R7C9', [0, -1]],
+  ['R1C7', [0, -1]],
+  ['R1C1', [1, 0]],
+];
+
+const rayFrom = (origin, dRow, dCol) => {
+  const cells = [];
+  let cur = graph.step(origin, dRow, dCol);
+  while (cur !== null) {
+    cells.push(cur);
+    cur = graph.step(cur, dRow, dCol);
+  }
+  return cells;
+};
+
+// Incident edges split into two groups by the Var value that marks them active:
+//   val2: orthogonal edges (E_ON = 2) and NW/SE diagonals (D_BACK = 2).
+//   val3: NE/SW diagonals (D_SLASH = 3).
+const edgesAround = cell => {
+  const { row, col } = parseCellId(cell);
+  const val2 = [];
+  const val3 = [];
+  if (col > 1) val2.push({ next: makeCellId(row, col - 1), edge: hStep.cell(row, col - 1) });
+  if (col < 9) val2.push({ next: makeCellId(row, col + 1), edge: hStep.cell(row, col) });
+  if (row > 1) val2.push({ next: makeCellId(row - 1, col), edge: vStep.cell(row - 1, col) });
+  if (row < 9) val2.push({ next: makeCellId(row + 1, col), edge: vStep.cell(row, col) });
+  if (row > 1 && col > 1) val2.push({ next: makeCellId(row - 1, col - 1), edge: dStep.cell(row - 1, col - 1) });
+  if (row < 9 && col < 9) val2.push({ next: makeCellId(row + 1, col + 1), edge: dStep.cell(row, col) });
+  if (row > 1 && col < 9) val3.push({ next: makeCellId(row - 1, col + 1), edge: dStep.cell(row - 1, col) });
+  if (row < 9 && col > 1) val3.push({ next: makeCellId(row + 1, col - 1), edge: dStep.cell(row, col - 1) });
+  return { val2, val3 };
+};
+
+// --- Domains ---------------------------------------------------------------
+
+const domains = [
+  membership.makeReplicate(new Given(membership.cells()[0], OFF, END, BODY)),
+  levelHigh.makeReplicate(new Given(levelHigh.cells()[0], 1, 2, 3, 4, 5, 6, NO_LEVEL)),
+  levelLow.makeReplicate(new Given(levelLow.cells()[0], 1, 2, 3, 4, 5, 6, 7, NO_LEVEL)),
+  cellGraph('9x8').makeOverlay('VEH').makeReplicate(new Given(hStep.cell(1, 1), E_OFF, E_ON)),
+  cellGraph('8x9').makeOverlay('VEV').makeReplicate(new Given(vStep.cell(1, 1), E_OFF, E_ON)),
+  cellGraph('8x8').makeOverlay('VED').makeReplicate(new Given(dStep.cell(1, 1), D_NONE, D_BACK, D_SLASH)),
+];
+
+// --- Path degree and endpoints ---------------------------------------------
+
+// Multi-segment per cell:
+//   seg 0: [VS, VH, VL]
+//   seg 1: incident edges active at value 2 (ortho + NW/SE)
+//   seg 2 (when non-empty): incident edges active at value 3 (NE/SW)
+// Enforces: OFF has NO_LEVEL and degree 0; END has K=1 and degree 1; BODY has
+// K in 2..MAX_LEVEL and degree 2.
+const degreeMachine = NFA.encodeSpec({
+  startState: { phase: 's' },
+  transition: (st, v) => {
+    if (v === SEGMENT_BREAK) {
+      if (st.phase === 'offEnd') return { phase: 'off1' };
+      if (st.phase === 'off1') return { phase: 'off2' };
+      if (st.phase === 'onEnd') return { phase: 'e1', isEnd: st.isEnd, deg: 0 };
+      if (st.phase === 'e1') return { phase: 'e2', isEnd: st.isEnd, deg: st.deg };
+      return undefined;
+    }
+    switch (st.phase) {
+      case 's':
+        if (v === OFF) return { phase: 'offHi' };
+        if (v === END) return { phase: 'hi', isEnd: true };
+        if (v === BODY) return { phase: 'hi', isEnd: false };
+        return undefined;
+      case 'offHi': return v === NO_LEVEL ? { phase: 'offLo' } : undefined;
+      case 'offLo': return v === NO_LEVEL ? { phase: 'offEnd' } : undefined;
+      case 'off1': return v === E_ON ? undefined : st;
+      case 'off2': return v === D_SLASH ? undefined : st;
+      case 'hi':
+        return v >= 1 && v <= MAX_HIGH ? { phase: 'lo', isEnd: st.isEnd, hi: v } : undefined;
+      case 'lo': {
+        if (v < 1 || v > BASE) return undefined;
+        const k = BASE * (st.hi - 1) + v;
+        if (k > MAX_LEVEL || (k === 1) !== st.isEnd) return undefined;
+        return { phase: 'onEnd', isEnd: st.isEnd };
+      }
+      case 'e1': {
+        if (v !== E_ON) return st;
+        const deg = st.deg + 1;
+        return deg > (st.isEnd ? 1 : 2) ? undefined : { phase: 'e1', isEnd: st.isEnd, deg };
+      }
+      case 'e2': {
+        if (v !== D_SLASH) return st;
+        const deg = st.deg + 1;
+        return deg > (st.isEnd ? 1 : 2) ? undefined : { phase: 'e2', isEnd: st.isEnd, deg };
+      }
+    }
+    return undefined;
+  },
+  accept: st => st.phase === 'off1' || st.phase === 'off2' ||
+    ((st.phase === 'e1' || st.phase === 'e2') && st.deg === (st.isEnd ? 1 : 2)),
+}, NV, { multiSegment: true });
+
+const degreeRules = gridCells.map(cell => {
+  const { val2, val3 } = edgesAround(cell);
+  const segs = [
+    [membership.at(cell), levelHigh.at(cell), levelLow.at(cell)],
+    val2.map(e => e.edge),
+  ];
+  if (val3.length > 0) segs.push(val3.map(e => e.edge));
+  return new NFA(degreeMachine, 'path degree', ...segs);
+});
+
+const twoEndpoints = new ContainExact(`${END}_${END}`, ...membership.cells());
+
+// --- Path connectivity and mirror levels -----------------------------------
+
+// Multi-segment per cell:
+//   seg 0: [VH, VL]
+//   seg 1: [edge, nVH, nVL, ...] for edges active at value 2
+//   seg 2 (when non-empty): [edge, nVH, nVL, ...] for edges active at value 3
+// Enforces: off-path cells sink; for on-path cells, every active neighbour
+// differs by at most 1 in K, and K >= 2 has at least one active neighbour at
+// K - 1.
+const levelMachine = NFA.encodeSpec({
+  startState: { phase: 'hi' },
+  transition: (st, v) => {
+    if (v === SEGMENT_BREAK) {
+      if (st.phase === 'sink') return st;
+      if (st.phase === 'seg0End') return { phase: 'edge', seg: 1, K: st.K, hasLower: st.hasLower };
+      if (st.phase === 'edge' && st.seg === 1) return { phase: 'edge', seg: 2, K: st.K, hasLower: st.hasLower };
+      return undefined;
+    }
+    switch (st.phase) {
+      case 'sink': return st;
+      case 'hi':
+        if (v === NO_LEVEL) return { phase: 'offLo' };
+        return v >= 1 && v <= MAX_HIGH ? { phase: 'lo', hi: v } : undefined;
+      case 'offLo': return v === NO_LEVEL ? { phase: 'sink' } : undefined;
+      case 'lo': {
+        if (v < 1 || v > BASE) return undefined;
+        const K = BASE * (st.hi - 1) + v;
+        if (K > MAX_LEVEL) return undefined;
+        return { phase: 'seg0End', K, hasLower: K === 1 };
+      }
+      case 'edge': {
+        const active = st.seg === 1 ? E_ON : D_SLASH;
+        return v === active
+          ? { phase: 'nHi', seg: st.seg, K: st.K, hasLower: st.hasLower }
+          : { phase: 'skipHi', seg: st.seg, K: st.K, hasLower: st.hasLower };
+      }
+      case 'skipHi': return { phase: 'skipLo', seg: st.seg, K: st.K, hasLower: st.hasLower };
+      case 'skipLo': return { phase: 'edge', seg: st.seg, K: st.K, hasLower: st.hasLower };
+      case 'nHi': {
+        if (v < 1 || v > MAX_HIGH) return undefined;
+        const minKn = BASE * (v - 1) + 1;
+        const maxKn = Math.min(BASE * v, MAX_LEVEL);
+        if (maxKn < st.K - 1 || minKn > st.K + 1) return undefined;
+        return { phase: 'nLo', seg: st.seg, K: st.K, hasLower: st.hasLower, nHi: v };
+      }
+      case 'nLo': {
+        if (v < 1 || v > BASE) return undefined;
+        const Kn = BASE * (st.nHi - 1) + v;
+        if (Kn > MAX_LEVEL || Math.abs(Kn - st.K) > 1) return undefined;
+        return { phase: 'edge', seg: st.seg, K: st.K, hasLower: st.hasLower || Kn === st.K - 1 };
+      }
+    }
+    return undefined;
+  },
+  accept: st => st.phase === 'sink' || (st.phase === 'edge' && st.hasLower),
+}, NV, { multiSegment: true });
+
+const levelRules = gridCells.map(cell => {
+  const { val2, val3 } = edgesAround(cell);
+  const segs = [
+    [levelHigh.at(cell), levelLow.at(cell)],
+    val2.flatMap(e => [e.edge, levelHigh.at(e.next), levelLow.at(e.next)]),
+  ];
+  if (val3.length > 0) {
+    segs.push(val3.flatMap(e => [e.edge, levelHigh.at(e.next), levelLow.at(e.next)]));
+  }
+  return new NFA(levelMachine, 'path level', ...segs);
+});
+
+// --- Palindrome ------------------------------------------------------------
+
+// One machine per level K in 1..MAX_LEVEL scanning (VH, VL, digit) over every
+// grid cell: rejects a third cell at level K, and forces the two cells at
+// level K to hold the same digit.
+const palindromeLevelMachine = (high, low) => NFA.encodeSpec({
+  startState: { phase: 'h', hit: false, count: 0, digit: 0 },
+  transition: ({ phase, hit, count, digit }, v) => {
+    if (phase === 'h') return { phase: 'l', hit: v === high, count, digit };
+    if (phase === 'l') return { phase: 'd', hit: hit && v === low, count, digit };
+    if (!hit) return { phase: 'h', hit: false, count, digit };
+    if (count === 0) return { phase: 'h', hit: false, count: 1, digit: v };
+    if (count === 1) {
+      return v === digit ? { phase: 'h', hit: false, count: 2, digit: 0 } : undefined;
+    }
+    return undefined;
+  },
+  accept: st => st.phase === 'h',
+}, NV);
+
+const palindromeCells = gridCells.flatMap(cell => [levelHigh.at(cell), levelLow.at(cell), cell]);
+const palindrome = Array.from({ length: MAX_LEVEL }, (_, i) => i + 1).map(level => {
+  const high = Math.ceil(level / BASE);
+  const low = (level - 1) % BASE + 1;
+  return new NFA(palindromeLevelMachine(high, low), `palindrome level ${level}`, ...palindromeCells);
+});
+
+// --- Arrows ----------------------------------------------------------------
+
+// Scans [arrow digit, VS of each cell along its ray]: digit equals count of OFF cells.
+const arrowMachine = NFA.encodeSpec({
+  startState: { target: null, count: 0 },
+  transition: ({ target, count }, v) => {
+    if (target === null) return { target: v, count: 0 };
+    const next = count + (v === OFF ? 1 : 0);
+    return next > target ? undefined : { target, count: next };
+  },
+  accept: ({ target, count }) => target !== null && count === target,
+}, NV);
+
+const arrowClues = ARROWS.map(([origin, [dRow, dCol]]) =>
+  new NFA(arrowMachine, 'arrow not-on count', origin, ...membership.at(rayFrom(origin, dRow, dCol))));
+
+// --- Cages -----------------------------------------------------------------
+
+// Scans [VS, digit, ...] over a cage's cells: sum of digits where VS === OFF equals total.
+const cageSumMachine = total => NFA.encodeSpec({
+  startState: { phase: 's', sum: 0 },
+  transition: (st, v) => {
+    if (st.phase === 's') return { phase: 'd', isOff: v === OFF, sum: st.sum };
+    if (!st.isOff) return { phase: 's', sum: st.sum };
+    const next = st.sum + v;
+    return next > total ? undefined : { phase: 's', sum: next };
+  },
+  accept: st => st.phase === 's' && st.sum === total,
+}, NV);
+
+// Only cages spanning multiple rows, columns, and boxes need an explicit
+// AllDifferent; the others already sit inside a single sudoku house.
+const inOneHouse = cells => {
+  const coords = cells.map(parseCellId);
+  const sameRow = coords.every(p => p.row === coords[0].row);
+  const sameCol = coords.every(p => p.col === coords[0].col);
+  const boxOf = p => Math.floor((p.row - 1) / 3) * 3 + Math.floor((p.col - 1) / 3);
+  const sameBox = coords.every(p => boxOf(p) === boxOf(coords[0]));
+  return sameRow || sameCol || sameBox;
+};
+
+const cageClues = CAGES.flatMap(([total, cells]) => [
+  ...(inOneHouse(cells) ? [] : [new AllDifferent(...cells)]),
+  new NFA(cageSumMachine(total), `cage not-on sum ${total}`,
+    ...cells.flatMap(cell => [membership.at(cell), cell])),
+]);
 
 return [
-  shape,
-  role.toVar('cell role on the line'),
-  posA.toVar('line position mod ' + MOD_A),
-  posB.toVar('line position mod ' + MOD_B),
-  new Var('S', 'line steps', steps.length),
-  graph.makeReplicate(new Given(gridCells[0], 1, 2, 3, 4, 5, 6, 7, 8, 9)),
-  role.makeReplicate(new Given(role.at(gridCells[0]), OFF, START, MID, END)),
-  posB.makeReplicate(new Given(posB.at(gridCells[0]),
-    ...Array.from({ length: MOD_B + 1 }, (_, n) => n + 1))),
-  // posA needs no domain constraint: 1 sentinel + 15 positions is the whole
-  // 16-value range. The step Vars need none either -- the per-cell machine
-  // accepts no value on them but unused / in / out.
-  ...lineShape,
-  oneStart,
-  ...counters,
-  ...noCross,
-  ...arrows,
-  ...cageSums,
-  cageDistinct,
+  new Shape('9x9'),
+  membership.toVar('palindrome membership'),
+  levelHigh.toVar('palindrome level, high part'),
+  levelLow.toVar('palindrome level, low part'),
+  hStep,
+  vStep,
+  dStep,
+  ...domains,
+  twoEndpoints,
+  ...degreeRules,
+  ...levelRules,
+  ...palindrome,
+  ...arrowClues,
+  ...cageClues,
 ];

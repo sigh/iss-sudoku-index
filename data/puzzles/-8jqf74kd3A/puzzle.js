@@ -3,89 +3,77 @@
 // Video: https://www.youtube.com/watch?v=-8jqf74kd3A
 // Source: https://app.crackingthecryptic.com/sudoku/hFdr98R6BQ
 
-// Normal sudoku rules apply.
-// Consecutive digits are separated by a white dot.
-// Digits in a 1:2 ratio are separated by a black dot.
-// Grey dots act as either a white dot or a black dot, and must be deduced.
-// A negative constraint applies: an orthogonally adjacent pair with no dot is
-// neither consecutive nor in a 1:2 ratio.
-//
-// Omitted: "decrypting the grey dots reveals the final step". The rules give no
-// decryption scheme, so that step is the solver's own closing deduction rather
-// than a stated property of the grid; each grey dot is encoded only as the
-// disjunction its own rule sentence states.
+// Rules: Normal 9x9 sudoku. White dots separate consecutive digits; black dots
+// separate digits in a 1:2 ratio; grey dots act as either a white dot or a
+// black dot. All possible dots are marked (unmarked orthogonal neighbours are
+// neither consecutive nor in a 1:2 ratio).
+// Omitted: Decrypting the deduced grey dots to determine the final step
+// (unspecified cipher / natural-language instruction not stated in the rules).
 
-// Dot tables transcribed from the drawn edge marks, keyed by fill colour:
-// white #FFFFFF, black #000000, grey #CFCFCF. Each entry is the pair of cells
-// the mark sits between.
-const whiteDots = [
-  ['R1C2', 'R1C3'], ['R1C6', 'R2C6'], ['R1C9', 'R2C9'], ['R2C1', 'R3C1'],
-  ['R2C4', 'R3C4'], ['R2C5', 'R3C5'], ['R3C2', 'R3C3'], ['R3C3', 'R3C4'],
-  ['R4C2', 'R4C3'], ['R4C3', 'R4C4'], ['R4C4', 'R5C4'], ['R4C6', 'R5C6'],
-  ['R4C9', 'R5C9'], ['R6C7', 'R6C8'], ['R7C4', 'R7C5'], ['R8C1', 'R9C1'],
-  ['R8C6', 'R8C7'], ['R9C3', 'R9C4'], ['R9C6', 'R9C7'],
+const shape = new Shape('9x9');
+const graph = cellGraph(shape);
+
+// White dots (#FFFFFF edge overlays), stored by their top/left cell.
+const whiteH = [
+  'R1C2', 'R3C2', 'R3C3', 'R4C2', 'R4C3',
+  'R6C7', 'R7C4', 'R8C6', 'R9C3', 'R9C6',
+];
+const whiteV = [
+  'R1C6', 'R1C9', 'R2C1', 'R2C4', 'R2C5',
+  'R4C4', 'R4C6', 'R4C9', 'R8C1',
 ];
 
-const blackDots = [
-  ['R1C2', 'R2C2'], ['R1C7', 'R2C7'], ['R2C9', 'R3C9'], ['R3C5', 'R3C6'],
-  ['R4C1', 'R5C1'], ['R5C5', 'R5C6'], ['R5C9', 'R6C9'], ['R6C1', 'R6C2'],
-  ['R7C4', 'R8C4'], ['R8C3', 'R9C3'],
+// Black dots (#000000 edge overlays), stored by their top/left cell.
+const blackH = ['R3C5', 'R5C5', 'R6C1'];
+const blackV = ['R1C2', 'R1C7', 'R2C9', 'R4C1', 'R5C9', 'R7C4', 'R8C3'];
+
+// Grey dots (#CFCFCF edge overlays), stored by their top/left cell.
+const greyH = ['R1C5', 'R1C6', 'R1C7', 'R4C5', 'R4C6', 'R4C7', 'R4C8'];
+const greyV = [
+  'R3C2', 'R3C3', 'R3C4', 'R3C5', 'R3C6',
+  'R5C1', 'R5C2', 'R5C3', 'R5C4', 'R5C5',
+  'R7C1', 'R7C2', 'R7C7', 'R7C8', 'R7C9',
+  'R8C4', 'R8C5', 'R8C6', 'R8C7', 'R8C8',
 ];
 
-const greyDots = [
-  ['R1C5', 'R1C6'], ['R1C6', 'R1C7'], ['R1C7', 'R1C8'], ['R3C2', 'R4C2'],
-  ['R3C3', 'R4C3'], ['R3C4', 'R4C4'], ['R3C5', 'R4C5'], ['R3C6', 'R4C6'],
-  ['R4C5', 'R4C6'], ['R4C6', 'R4C7'], ['R4C7', 'R4C8'], ['R4C8', 'R4C9'],
-  ['R5C1', 'R6C1'], ['R5C2', 'R6C2'], ['R5C3', 'R6C3'], ['R5C4', 'R6C4'],
-  ['R5C5', 'R6C5'], ['R7C1', 'R8C1'], ['R7C2', 'R8C2'], ['R7C7', 'R8C7'],
-  ['R7C8', 'R8C8'], ['R7C9', 'R8C9'], ['R8C4', 'R9C4'], ['R8C5', 'R9C5'],
-  ['R8C6', 'R9C6'], ['R8C7', 'R9C7'], ['R8C8', 'R9C8'],
-];
+const markedH = new Set([...whiteH, ...blackH, ...greyH]);
+const markedV = new Set([...whiteV, ...blackV, ...greyV]);
 
-const graph = cellGraph('9x9');
-const edgeKey = (a, b) => [a, b].sort().join('|');
-const markedEdges = new Set(
-  [...whiteDots, ...blackDots, ...greyDots].map(([a, b]) => edgeKey(a, b)));
+const unmarkedH = graph.cells().filter(
+  c => graph.step(c, 0, 1) && !markedH.has(c),
+);
+const unmarkedV = graph.cells().filter(
+  c => graph.step(c, 1, 0) && !markedV.has(c),
+);
 
-// The negative constraint's edges: every orthogonally adjacent pair minus the
-// marked ones, split by orientation so each group is one translated template.
-const unmarkedEdges = graph.cells().flatMap(
-  a => graph.neighbours(a)
-    .filter(b => a < b && !markedEdges.has(edgeKey(a, b)))
-    .map(b => [a, b]));
-const acrossColumns = unmarkedEdges.filter(
-  ([a, b]) => parseCellId(a).row === parseCellId(b).row);
-const acrossRows = unmarkedEdges.filter(
-  ([a, b]) => parseCellId(a).col === parseCellId(b).col);
+const isKropki = (a, b) => Math.abs(a - b) === 1 || a === 2 * b || b === 2 * a;
 
-// Neither consecutive nor 1:2 -- the negation of both dot relations at once.
-const noDot = Pair.fnToKey(
-  (a, b) => Math.abs(a - b) !== 1 && a !== 2 * b && b !== 2 * a, 9);
+// Grey dot: adjacent pair is consecutive (white) or in a 1:2 ratio (black).
+const greyKey = Pair.fnToKey(isKropki, shape);
 
-// One Replicate per orientation: the template is the pair at the group's first
-// (reading-order) edge, stamped onto the top-left cell of every other edge in
-// the group.
-const noDotGroup = (edges, dRow, dCol) => {
-  const origins = edges.map(([a]) => a);
-  const [originRow, originCol] = [parseCellId(origins[0]).row,
-                                  parseCellId(origins[0]).col];
-  return new Replicate(
-    [new Pair(noDot, 'no dot', origins[0],
-              makeCellId(originRow + dRow, originCol + dCol))],
-    Replicate.encodeTargetCells(origins, origins[0], graph),
-    origins[0]);
-};
+// Negative closure: StrictKropki only exempts unconditional WhiteDot/BlackDot
+// pairs, so unmarked orthogonal edges are negated explicitly via Pair.
+const notKropkiKey = Pair.fnToKey((a, b) => !isKropki(a, b), shape);
 
 return [
-  new Shape('9x9'),
+  shape,
 
-  ...whiteDots.map(cells => new WhiteDot(...cells)),
-  ...blackDots.map(cells => new BlackDot(...cells)),
-  ...greyDots.map(cells => new Or([
-    new WhiteDot(...cells),
-    new BlackDot(...cells),
-  ])),
+  ...whiteH.map(c => new WhiteDot(c, graph.step(c, 0, 1))),
+  ...whiteV.map(c => new WhiteDot(c, graph.step(c, 1, 0))),
+  ...blackH.map(c => new BlackDot(c, graph.step(c, 0, 1))),
+  ...blackV.map(c => new BlackDot(c, graph.step(c, 1, 0))),
 
-  noDotGroup(acrossColumns, 0, 1),
-  noDotGroup(acrossRows, 1, 0),
+  graph.makeReplicate(
+    new Pair(greyKey, 'grey dot', 'R1C1', 'R1C2'), greyH,
+  ),
+  graph.makeReplicate(
+    new Pair(greyKey, 'grey dot', 'R1C1', 'R2C1'), greyV,
+  ),
+
+  graph.makeReplicate(
+    new Pair(notKropkiKey, 'no dot', 'R1C1', 'R1C2'), unmarkedH,
+  ),
+  graph.makeReplicate(
+    new Pair(notKropkiKey, 'no dot', 'R1C1', 'R2C1'), unmarkedV,
+  ),
 ];

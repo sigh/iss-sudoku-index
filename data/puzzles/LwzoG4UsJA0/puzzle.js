@@ -3,213 +3,303 @@
 // Video: https://www.youtube.com/watch?v=LwzoG4UsJA0
 // Source: https://sudokupad.app/04zedl744q
 
-// Masyu: draw a closed, non-branching, non-crossing loop along the dotted
-// gridlines (the lattice of the 10x10 grid's own corners). It must visit
-// every drawn circle: turning at a black circle with a straight cell on each
-// side, and going straight through a white circle with a turn on at least
-// one side. A gray circle is either a black or a white circle -- whichever
-// the solver needs.
-//
-// Star battle: place one star per row and one per column so that no two
-// stars touch, not even diagonally. The rules also require exactly one star
-// in each region the Masyu loop divides the grid into, but that region
-// partition is itself solver-discovered (unanchored -- no clue names or
-// counts the regions -- and unbounded in both component size and count,
-// since it depends on the still-unknown loop). No ISS primitive attaches a
-// per-region exact-count predicate to a partition derived from a second,
-// also-unknown structure. Omitted.
-//
-// Loop model: a "shape" Var per lattice vertex records which two (or zero) of
-// the vertex's four incident edges the loop uses -- OFF, a straight
-// HORIZ/VERT, or one of four turn corners UL/UR/DL/DR -- applied to the
-// vertex lattice (an auxiliary 11x11 graph, one more vertex than cells on
-// each side) rather than to the cells themselves, since here the circles sit
-// on the grid's corners. Edge agreement between neighbouring vertices joins
-// matching shapes into a loop; ConnectedValues over the on-loop codes gives a
-// partial single-loop closure only (it forces one connected blob of on-loop
-// vertices, not one edge-connected cycle, so a second loop fragment running
-// vertex-adjacent to the first without sharing a used edge would still pass).
-//
-// Star placement lives directly on the main 10x10 board, a digit-free Raw
-// grid. Every Var cell (including the loop's own shape overlay) shares one
-// grid-wide value range, which the shape codes force wide enough to hold 7
-// values, so the board is restricted back to two of those values, standing
-// in for the puzzle's own 0/1 solution convention ("place a 1 into every
-// cell containing a star... 0 into all other cells") at a constant offset.
+// Rules encoded (complete):
+// - 10x10 grid of cells; each cell holds 1 (star) or 0 (empty), no standard
+//   Sudoku digit rules.
+// - Masyu: a single closed, non-branching, non-crossing loop along the 11x11
+//   dotted gridline lattice (including the outer perimeter). The loop visits
+//   all 25 circles: turns on black circles and goes straight through at least
+//   one vertex on both sides; goes straight through white circles and turns on
+//   at least one adjacent vertex; gray circles act as either black or white.
+// - Star Battle: the Masyu loop divides the 10x10 grid into regions. Place
+//   exactly one star in each row, column, and region, with no two stars
+//   touching orthogonally or diagonally.
 
-const OFF = 1, HORIZ = 2, VERT = 3, UL = 4, UR = 5, DL = 6, DR = 7;
-const ON_CODES = [HORIZ, VERT, UL, UR, DL, DR];
-const ALL_SHAPES = [OFF, ...ON_CODES];
-const TURN_CODES = [UL, UR, DL, DR];
-const usesUp = s => s === VERT || s === UL || s === UR;
-const usesDown = s => s === VERT || s === DL || s === DR;
-const usesLeft = s => s === HORIZ || s === UL || s === DL;
-const usesRight = s => s === HORIZ || s === UR || s === DR;
-const isTurn = s => TURN_CODES.includes(s);
+const OUT = 0;
+const IN = 1;
 
-// The one declared Shape every Var cell's value range comes from -- the
-// board's own cellGraph reports a value range sized from its *dimensions*
-// (10), not this widened range, so every custom key/NFA below is built
-// against this object instead, never against a graph's gridGeometry().
-const boardShape = new Shape('10x10', 7, 'Raw');
+// 10x10 Raw grid over values 0-9: the board uses 0/1 (empty/star), while the
+// 10 values 0..9 also label the 10 Star Battle regions on overlay VR.
+const shape = new Shape('10x10', '0-9', 'Raw');
+const graph = cellGraph(shape);
 
-// --- The vertex lattice: an 11x11 auxiliary graph, R{r}C{c} standing for the
-// grid corner the payload calls JSON coordinate (r-1, c-1) -- the SudokuPad
-// integer-coordinate = shared-corner convention. Independent of the 10x10
-// board Shape declared above; it only ever holds the loop's shape Var, which
-// (like every Var cell) takes its value range from that Shape.
-const vgraph = cellGraph('11x11');
-const vgeometry = vgraph.gridGeometry();
-const vertices = vgraph.cells();
-const shape = vgraph.makeOverlay('VS');
-const shapeCell = cell => shape.at(cell);
+// Padded 12x12 loop-side overlay VP: outer ring is pinned OUT (0), interior
+// VP(r+1, c+1) marks whether grid cell (r, c) is inside (1) or outside (0) the
+// Masyu loop. A gridline edge is on the loop iff its two adjacent VP cells
+// differ. Together with ConnectedValues on IN and OUT and no interior 2x2
+// checkerboard, the boundary is a single simple closed loop.
+const padGraph = cellGraph('12x12~0-9~Raw');
+const padLayer = padGraph.makeOverlay('VP');
+const padVar = padLayer.toVar('loop-side');
+const padCell = (r, c) => padVar.cell(r + 1, c + 1); // 1-based grid (r, c)
 
-// Circle positions, transcribed from the drawn overlay circles' centres,
-// converted to this vertex graph's 1-indexed ids (row+1, col+1). Colour is
-// read from each overlay's fill: white (#ffffff), black (#000000),
-// gray (#cfcfcf).
-const WHITE = [[2, 5], [2, 7], [3, 7], [5, 8], [6, 11], [7, 4], [9, 8]]
-  .map(([r, c]) => makeCellId(r, c));
-const BLACK = [[3, 10], [4, 6], [6, 3], [8, 6], [8, 9], [10, 2]]
-  .map(([r, c]) => makeCellId(r, c));
-const GRAY = [[1, 4], [1, 6], [1, 8], [4, 1], [4, 11], [6, 1], [8, 1],
-  [8, 11], [10, 10], [11, 4], [11, 6], [11, 8]].map(([r, c]) => makeCellId(r, c));
+// Region-label overlay VR (values 0..9): every Star Battle region holds one
+// star, and each row holds one star, so each region is canonically labelled by
+// its star's 0-based row index (0..9).
+const regLayer = graph.makeOverlay('VR');
+const regVar = regLayer.toVar('region');
 
-const DIRS = ['up', 'down', 'left', 'right'];
-const usesDir = { up: usesUp, down: usesDown, left: usesLeft, right: usesRight };
-const dirStep = { up: [-1, 0], down: [1, 0], left: [0, -1], right: [0, 1] };
-const presentDirs = cell => DIRS.filter(d => vgraph.step(cell, ...dirStep[d]));
+const gridDomain = graph.makeReplicate(new Given(makeCellId(1, 1), 0, 1));
 
-// --- Shape domains: an edge code may only be used where the neighbouring
-// vertex exists -- a vertex on the lattice border cannot use the edge(s)
-// running off it. An interior vertex's every code is already legal (the
-// widened Shape's native range is exactly ALL_SHAPES), so only the border
-// vertices need a restricting Given.
-const shapeDomains = vertices.flatMap(cell => {
+const padBorderPins = padGraph.cells()
+  .filter((cell) => {
+    const { row, col } = parseCellId(cell);
+    return row === 1 || row === 12 || col === 1 || col === 12;
+  })
+  .map((cell) => new Given(padLayer.at(cell), OUT));
+
+const padInteriorCells = graph.cells().map((cell) => {
   const { row, col } = parseCellId(cell);
-  const allowed = ALL_SHAPES.filter(s =>
-    !(row === 1 && usesUp(s)) && !(row === vgeometry.numRows && usesDown(s)) &&
-    !(col === 1 && usesLeft(s)) && !(col === vgeometry.numCols && usesRight(s)));
-  return allowed.length < ALL_SHAPES.length ? [new Given(shapeCell(cell), ...allowed)] : [];
+  return padCell(row, col);
 });
+const padInteriorDomain = padLayer.makeReplicate(
+  new Given(padCell(1, 1), OUT, IN),
+  padInteriorCells,
+);
 
-// --- Edge agreement: neighbouring vertices must agree on their shared edge
-// -- A uses the edge to B iff B uses the edge back.
-const edgeAgreeKey = (toB, toA) => Pair.fnToKey((a, b) => toB(a) === toA(b), boardShape);
-const edgeAgreeRightKey = edgeAgreeKey(usesRight, usesLeft);
-const edgeAgreeDownKey = edgeAgreeKey(usesDown, usesUp);
-const edgeAgreementConstraints = [
-  shape.makeReplicate(
-    [new Pair(edgeAgreeRightKey, 'edge-h', shapeCell('R1C1'), shapeCell('R1C2'))],
-    shape.at(vertices.filter(cell => vgraph.step(cell, 0, 1)))),
-  shape.makeReplicate(
-    [new Pair(edgeAgreeDownKey, 'edge-v', shapeCell('R1C1'), shapeCell('R2C1'))],
-    shape.at(vertices.filter(cell => vgraph.step(cell, 1, 0)))),
+// Forbid 2x2 checkerboards (0,1,1,0) and (1,0,0,1) on interior vertices of VP
+// so no lattice vertex has degree 4 in the loop boundary.
+const noCheckerSpec = NFA.encodeSpec({
+  startState: { phase: 'read', bits: [] },
+  transition: ({ phase, bits }, value) => {
+    if (phase !== 'read' || (value !== OUT && value !== IN)) return undefined;
+    const next = [...bits, value];
+    if (next.length < 4) return { phase: 'read', bits: next };
+    const [nw, ne, sw, se] = next;
+    const checker = (nw === se) && (ne === sw) && (nw !== ne);
+    return checker ? undefined : { phase: 'done', bits: [] };
+  },
+  accept: ({ phase }) => phase === 'done',
+}, shape);
+
+const interiorVertexStarts = [];
+const padTopLeftBlock = [
+  padCell(1, 1), padCell(1, 2),
+  padCell(2, 1), padCell(2, 2),
+];
+for (let r = 1; r <= 9; r++) {
+  for (let c = 1; c <= 9; c++) interiorVertexStarts.push(padCell(r, c));
+}
+const noCheckerboards = padLayer.makeReplicate(
+  new NFA(noCheckerSpec, 'no-checkerboard', ...padTopLeftBlock),
+  interiorVertexStarts,
+);
+
+const loopConnectivity = [
+  new ConnectedValues('VP', IN),
+  new ConnectedValues('VP', OUT),
 ];
 
-// --- Black circle: must turn, and go straight through the vertex on each
-// side (the neighbour in each used direction continues in the same axis).
-function blackMachine(dirs) {
-  return NFA.encodeSpec({
-    startState: { phase: 'shape' },
+// Drawn circle overlays on the 11x11 lattice, 0-based vertex coordinates [vr, vc]:
+const BLACK_CIRCLES = [
+  [2, 9], [3, 5], [5, 2], [7, 5], [7, 8], [9, 1],
+];
+const WHITE_CIRCLES = [
+  [1, 4], [1, 6], [2, 6], [4, 7], [5, 10], [6, 3], [8, 7],
+];
+const GRAY_CIRCLES = [
+  [0, 3], [0, 5], [0, 7],
+  [3, 0], [3, 10],
+  [5, 0],
+  [7, 0], [7, 10],
+  [9, 9],
+  [10, 3], [10, 5], [10, 7],
+];
+
+// Masyu circle NFA over VP cells around vertex (vr, vc):
+// Reads center 2x2 [nw, ne, sw, se], then each in-bounds 2-cell extension in
+// order U, D, L, R. Edge d is on the loop iff its center pair (c1, c2) differs.
+// - Black (turn): exactly two orthogonal edges active; each active extension
+//   pair (e1, e2) must match (c1, c2) (straight through that neighbor vertex).
+// - White (straight): opposite edges active; at least one active extension must
+//   turn (e1 === e2), and neither may form a checkerboard (e1 === c2 && e2 === c1).
+// - Gray: accepts either black or white behaviour.
+const DIR_CENTER = { U: [0, 1], D: [2, 3], L: [0, 2], R: [1, 3] };
+const masyuSpecCache = new Map();
+
+function getMasyuSpec(kind, dirs) {
+  const key = `${kind}:${dirs.join('')}`;
+  if (masyuSpecCache.has(key)) return masyuSpecCache.get(key);
+  const spec = NFA.encodeSpec({
+    startState: { phase: 'center', c: [] },
     transition: (state, value) => {
-      if (state.phase === 'done') return { phase: 'done' };   // absorb extra symbols
-      if (state.phase === 'shape') {
-        if (!isTurn(value)) return undefined;
-        return { phase: 'dir', idx: 0, shapeVal: value };
+      if (value !== OUT && value !== IN) return undefined;
+      if (state.phase === 'center') {
+        const c = [...state.c, value];
+        if (c.length < 4) return { phase: 'center', c };
+        const [nw, ne, sw, se] = c;
+        const active = { U: nw !== ne, D: sw !== se, L: nw !== sw, R: ne !== se };
+        const deg = (active.U ? 1 : 0) + (active.D ? 1 : 0)
+          + (active.L ? 1 : 0) + (active.R ? 1 : 0);
+        if (deg !== 2) return undefined;
+        const isStraight = (active.U && active.D) || (active.L && active.R);
+        if (isStraight && kind === 'black') return undefined;
+        if (!isStraight && kind === 'white') return undefined;
+        for (const d of ['U', 'D', 'L', 'R']) {
+          if (active[d] && !dirs.includes(d)) return undefined;
+        }
+        return {
+          phase: 'ext',
+          idx: 0,
+          mode: isStraight ? 'white' : 'black',
+          turned: false,
+          c,
+          first: null,
+        };
       }
-      const dir = dirs[state.idx];
-      if (usesDir[dir](state.shapeVal)) {
-        const axis = (dir === 'up' || dir === 'down') ? VERT : HORIZ;
-        if (value !== axis) return undefined;
+      if (state.phase === 'ext') {
+        const d = dirs[state.idx];
+        const [i1, i2] = DIR_CENTER[d];
+        const c1 = state.c[i1];
+        const c2 = state.c[i2];
+        const isActive = c1 !== c2;
+        if (state.first === null) return { ...state, first: value };
+        const e1 = state.first;
+        const e2 = value;
+        let turned = state.turned;
+        if (isActive) {
+          if (state.mode === 'black') {
+            if (e1 !== c1 || e2 !== c2) return undefined;
+          } else if (e1 === e2) {
+            turned = true;
+          } else if (e1 !== c1 || e2 !== c2) {
+            return undefined;
+          }
+        }
+        const nextIdx = state.idx + 1;
+        if (nextIdx === dirs.length) {
+          if (state.mode === 'white' && !turned) return undefined;
+          return { phase: 'done' };
+        }
+        return { phase: 'ext', idx: nextIdx, mode: state.mode, turned, c: state.c, first: null };
       }
-      const idx = state.idx + 1;
-      return idx < dirs.length ? { phase: 'dir', idx, shapeVal: state.shapeVal } : { phase: 'done' };
+      return undefined;
     },
     accept: (state) => state.phase === 'done',
-  }, boardShape);
+  }, shape);
+  masyuSpecCache.set(key, spec);
+  return spec;
 }
-const blackNFA = (cell) => {
-  const dirs = presentDirs(cell);
-  const neighbourShapes = dirs.map(d => shapeCell(vgraph.step(cell, ...dirStep[d])));
-  return new NFA(blackMachine(dirs), 'black-straight-sides', shapeCell(cell), ...neighbourShapes);
-};
 
-// --- White circle: must go straight, and turn on at least one side.
-function whiteMachine(dirs) {
-  return NFA.encodeSpec({
-    startState: { phase: 'shape' },
-    transition: (state, value) => {
-      if (state.phase === 'done') return { phase: 'done' };   // absorb extra symbols
-      if (state.phase === 'shape') {
-        if (value !== HORIZ && value !== VERT) return undefined;
-        return { phase: 'dir', idx: 0, shapeVal: value, sawTurn: false };
-      }
-      const dir = dirs[state.idx];
-      const used = usesDir[dir](state.shapeVal);
-      const sawTurn = state.sawTurn || (used && isTurn(value));
-      const idx = state.idx + 1;
-      if (idx < dirs.length) return { phase: 'dir', idx, shapeVal: state.shapeVal, sawTurn };
-      return sawTurn ? { phase: 'done' } : undefined;
-    },
-    accept: (state) => state.phase === 'done',
-  }, boardShape);
+function buildMasyuConstraint(kind, vr, vc) {
+  const cells = [
+    padVar.cell(vr + 1, vc + 1), // nw
+    padVar.cell(vr + 1, vc + 2), // ne
+    padVar.cell(vr + 2, vc + 1), // sw
+    padVar.cell(vr + 2, vc + 2), // se
+  ];
+  const dirs = [];
+  if (vr >= 1) {
+    dirs.push('U');
+    cells.push(padVar.cell(vr, vc + 1), padVar.cell(vr, vc + 2));
+  }
+  if (vr <= 9) {
+    dirs.push('D');
+    cells.push(padVar.cell(vr + 3, vc + 1), padVar.cell(vr + 3, vc + 2));
+  }
+  if (vc >= 1) {
+    dirs.push('L');
+    cells.push(padVar.cell(vr + 1, vc), padVar.cell(vr + 2, vc));
+  }
+  if (vc <= 9) {
+    dirs.push('R');
+    cells.push(padVar.cell(vr + 1, vc + 3), padVar.cell(vr + 2, vc + 3));
+  }
+  return new NFA(getMasyuSpec(kind, dirs), `masyu-${kind}`, ...cells);
 }
-const whiteNFA = (cell) => {
-  const dirs = presentDirs(cell);
-  const neighbourShapes = dirs.map(d => shapeCell(vgraph.step(cell, ...dirStep[d])));
-  return new NFA(whiteMachine(dirs), 'white-turn-side', shapeCell(cell), ...neighbourShapes);
-};
 
-// Pure white/black circles get the matching domain restriction (already on
-// the loop, already the right kind) plus the side rule.
-const whiteRules = WHITE.flatMap(cell => [new Given(shapeCell(cell), HORIZ, VERT), whiteNFA(cell)]);
-const blackRules = BLACK.flatMap(cell => [new Given(shapeCell(cell), ...TURN_CODES), blackNFA(cell)]);
-// A gray circle behaves as either kind -- disjoin over the two full readings
-// (domain restriction plus its own side rule), rather than merging domains,
-// since a white and a black reading need different side rules.
-const grayRules = GRAY.map(cell => new Or([
-  new And([new Given(shapeCell(cell), HORIZ, VERT), whiteNFA(cell)]),
-  new And([new Given(shapeCell(cell), ...TURN_CODES), blackNFA(cell)]),
-]));
+const masyuCircles = [
+  ...BLACK_CIRCLES.map(([vr, vc]) => buildMasyuConstraint('black', vr, vc)),
+  ...WHITE_CIRCLES.map(([vr, vc]) => buildMasyuConstraint('white', vr, vc)),
+  ...GRAY_CIRCLES.map(([vr, vc]) => buildMasyuConstraint('gray', vr, vc)),
+];
 
-// --- Star battle: one star per row and per column, no two stars
-// king-adjacent. "One star per Masyu-loop region" is omitted -- see the
-// header comment. All Var cells (including the loop's own shape overlay)
-// share one grid-wide value range, which the shape codes above need widened
-// to 7 -- so the board itself is restricted back to two of those seven
-// values, NOSTAR=1/STAR=2, standing in for the puzzle's own 0/1 solution
-// convention at a constant +1 offset.
-const NOSTAR = 1, STAR = 2;
-const graph = cellGraph('10x10');
-const boardCells = graph.cells();
-const boardDomain = graph.makeReplicate(new Given(boardCells[0], NOSTAR, STAR));
-// A row/column of 10 cells sums to 10*NOSTAR + (STAR - NOSTAR) for each star
-// it holds, so one star per line is target 10 + 1 = 11.
-const rowCounts = graph.rows().map(row => new Sum(10 + 1, ...row));
-const colCounts = graph.columns().map(col => new Sum(10 + 1, ...col));
+// Region partition induced by the loop: two orthogonally adjacent cells share
+// a region label in VR iff they lie on the same side of the loop in VP.
+// Reads [VP(u), VP(v), VR(u), VR(v)].
+const regionSyncSpec = NFA.encodeSpec({
+  startState: { phase: 'p1' },
+  transition: (state, value) => {
+    switch (state.phase) {
+      case 'p1':
+        return (value === OUT || value === IN) ? { phase: 'p2', p1: value } : undefined;
+      case 'p2':
+        return (value === OUT || value === IN) ? { phase: 'r1', same: value === state.p1 } : undefined;
+      case 'r1':
+        return { phase: 'r2', same: state.same, r1: value };
+      case 'r2':
+        return (state.same ? value === state.r1 : value !== state.r1)
+          ? { phase: 'done' }
+          : undefined;
+      default:
+        return undefined;
+    }
+  },
+  accept: (state) => state.phase === 'done',
+}, shape);
 
-// Every king-adjacent pair lies in some 2x2 block, and all six pairs inside a
-// block are king-adjacent, so one all-pairs relation stamped on every block
-// covers every king-adjacent pair exactly once.
-const noTwoStarsKey = PairX.fnToKey((a, b) => !(a === STAR && b === STAR), boardShape);
-const starBlocks = boardCells.filter(c => graph.block(c, 2, 2) !== null);
-const starSpacing = graph.makeReplicate(
-  new PairX(noTwoStarsKey, 'no-adjacent-stars', ...graph.block(starBlocks[0], 2, 2)),
-  starBlocks);
+const regionEdges = graph.cells().flatMap((cell) => {
+  const { row, col } = parseCellId(cell);
+  const edges = [];
+  if (col < 10) {
+    const right = makeCellId(row, col + 1);
+    edges.push(new NFA(
+      regionSyncSpec, 'region-edge',
+      padCell(row, col), padCell(row, col + 1),
+      regLayer.at(cell), regLayer.at(right),
+    ));
+  }
+  if (row < 10) {
+    const down = makeCellId(row + 1, col);
+    edges.push(new NFA(
+      regionSyncSpec, 'region-edge',
+      padCell(row, col), padCell(row + 1, col),
+      regLayer.at(cell), regLayer.at(down),
+    ));
+  }
+  return edges;
+});
+
+const regionConnectivity = Array.from({ length: 10 }, (_, k) => new ConnectedValues('VR', k));
+
+// Star Battle: 1 star per row and column, no two stars touching (even
+// diagonally), and the star in row r anchors region label (r - 1).
+const rowStars = graph.rows().map((row) => new Sum(1, ...row));
+const colStars = graph.columns().map((col) => new Sum(1, ...col));
+
+const starBlockStarts = [];
+for (let r = 1; r <= 9; r++) {
+  for (let c = 1; c <= 9; c++) starBlockStarts.push(makeCellId(r, c));
+}
+const noTouchStars = graph.makeReplicate(
+  new Regex(
+    '0*(10*)?',
+    makeCellId(1, 1), makeCellId(1, 2),
+    makeCellId(2, 1), makeCellId(2, 2),
+  ),
+  starBlockStarts,
+);
+
+// Row-r star implies region label (r - 1): star === 0 || reg === r - 1.
+const starRegionLinks = graph.rows().flatMap((row, rIdx) => {
+  const key = Pair.fnToKey((star, reg) => star === 0 || reg === rIdx, shape);
+  return row.map((cell) => new Pair(key, `star-reg-${rIdx}`, cell, regLayer.at(cell)));
+});
 
 return [
-  boardShape,
-  boardDomain,
-  shape.toVar('masyu loop shape'),
-  ...shapeDomains,
-  ...edgeAgreementConstraints,
-  ...whiteRules,
-  ...blackRules,
-  ...grayRules,
-  // Partial single-loop closure -- see the header comment for the residual gap.
-  new ConnectedValues('VS', ON_CODES),
-  ...rowCounts,
-  ...colCounts,
-  starSpacing,
+  shape,
+  padVar,
+  regVar,
+  gridDomain,
+  ...padBorderPins,
+  padInteriorDomain,
+  noCheckerboards,
+  ...loopConnectivity,
+  ...masyuCircles,
+  ...regionEdges,
+  ...regionConnectivity,
+  ...rowStars,
+  ...colStars,
+  noTouchStars,
+  ...starRegionLinks,
 ];

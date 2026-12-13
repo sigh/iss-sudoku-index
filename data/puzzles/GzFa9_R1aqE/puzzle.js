@@ -1,49 +1,27 @@
-// Title: unknown
-// Author: Unknown
+// Title: Grade Yourself
+// Author: Sam Cappleman-Lynes
 // Video: https://www.youtube.com/watch?v=GzFa9_R1aqE
 // Source: https://cracking-the-cryptic.web.app/sudoku/2q3HrPdTMT
 
-// Normal sudoku rules apply: 1-9 in each row, column and 3x3 box. The payload's
-// nine regions are the standard boxes, which Shape('9x9') already supplies.
-// One cell, R5C5, is shaded grey. The solver enters their preferred grade from
-// 1 to 7 there and then solves the grid as a classic sudoku, so that cell is
-// restricted to 1-7 and nothing else fixes it: the puzzle has one completion
-// per grade and this encoding admits every one of them.
-// No lines, cages, arrows or other clues are drawn.
+// Rules (from the video description; the SudokuPad link carries no rules text):
+// - Standard 9x9 classic Sudoku rules (digits 1-9 once per row, column, and 3x3 box).
+// - "Enter your preferred grade from 1 to 7 in the grey cell, and solve as a classic sudoku!"
+//   The grey cell (R5C5, drawn as a single #CFCFCF underlay) is restricted to 1..7,
+//   giving seven solver-chosen variants of the puzzle.
 
-// Givens, as drawn on the board (28 printed digits).
+// 28 given digits from the SudokuPad grid.
+const givens = [
+  ['R1C1', 8], ['R1C2', 4], ['R1C4', 5], ['R1C6', 6], ['R1C8', 7], ['R1C9', 3],
+  ['R2C1', 6], ['R2C4', 7], ['R2C6', 8], ['R2C9', 2],
+  ['R4C1', 3], ['R4C2', 1], ['R4C8', 2], ['R4C9', 4],
+  ['R6C1', 2], ['R6C2', 8], ['R6C8', 6], ['R6C9', 5],
+  ['R8C1', 1], ['R8C4', 8], ['R8C6', 3], ['R8C9', 7],
+  ['R9C1', 7], ['R9C2', 5], ['R9C4', 4], ['R9C6', 1], ['R9C8', 8], ['R9C9', 6],
+];
+
 return [
   new Shape('9x9'),
-
-  new Given('R1C1', 8),
-  new Given('R1C2', 4),
-  new Given('R1C4', 5),
-  new Given('R1C6', 6),
-  new Given('R1C8', 7),
-  new Given('R1C9', 3),
-  new Given('R2C1', 6),
-  new Given('R2C4', 7),
-  new Given('R2C6', 8),
-  new Given('R2C9', 2),
-  new Given('R4C1', 3),
-  new Given('R4C2', 1),
-  new Given('R4C8', 2),
-  new Given('R4C9', 4),
-  new Given('R6C1', 2),
-  new Given('R6C2', 8),
-  new Given('R6C8', 6),
-  new Given('R6C9', 5),
-  new Given('R8C1', 1),
-  new Given('R8C4', 8),
-  new Given('R8C6', 3),
-  new Given('R8C9', 7),
-  new Given('R9C1', 7),
-  new Given('R9C2', 5),
-  new Given('R9C4', 4),
-  new Given('R9C6', 1),
-  new Given('R9C8', 8),
-  new Given('R9C9', 6),
-
-  // The grade in the grey cell: a candidate restriction to the stated 1-7.
+  ...givens.map(([cell, digit]) => new Given(cell, digit)),
+  // Grey cell R5C5 holds the solver's chosen grade from 1 to 7.
   new Given('R5C5', 1, 2, 3, 4, 5, 6, 7),
 ];

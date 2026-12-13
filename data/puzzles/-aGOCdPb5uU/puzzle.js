@@ -3,41 +3,47 @@
 // Video: https://www.youtube.com/watch?v=-aGOCdPb5uU
 // Source: https://sudokupad.app/7llvcaivec
 
-// Rules encoded here:
-//  - Normal sudoku.
-//  - Doppel-Dog loop: one orthogonal, non-branching closed loop of cells that
-//    does not cross or touch itself, not even diagonally. The rules state that
-//    R6C6 and R6C7 (the dog cell and the cell its arrow points at) are on it.
-//  - Adjacent digits along the loop differ by at least 5.
-//  - Circled cells are off the loop, and a circle's digit counts how many of its
-//    up-to-8 king neighbours are on the loop.
-//  - A cell off the loop has value equal to its digit.
-//  - Values in a cage sum to the cage total.
-//  - A clue outside a row/column is the sum of the values of that line's loop
-//    cells.
-//
-// Rule omitted: "A cell on the loop with a digit D will have a value equal to
-// the cell D steps away along the loop in the orientation given by the arrow."
-// A loop cell's value is left as a free 1-9 Var, which relaxes that rule rather
-// than replacing it, so the cage totals and the outside clues are still enforced
-// over the value layer. The arrow's orientation is used by no other rule, so it
-// is omitted with it; the arrow's other content -- that R6C6 and R6C7 are on the
-// loop -- is encoded.
+// Standard 9x9 sudoku (digits 1-9; shape widened to 0-9 so 0 acts as the
+// off-loop sentinel and masked loop value).
+// Doppel-Dog loop: single orthogonal non-branching closed loop that does not
+// cross or touch itself, not even diagonally, oriented starting at R6C7 (dog)
+// going west to R6C6 (arrow). A loop cell with digit D has value equal to the
+// digit D steps ahead along the loop; an off-loop cell has value equal to its
+// own digit.
+// Loop German whispers: adjacent digits along the loop differ by at least 5.
+// Cages: cell values in each cage sum to the indicated total (repeats allowed).
+// Circles: off the loop; digit equals the count of king-neighbouring loop cells.
+// Outside clues: sum of values of loop cells in the indicated row or column.
 
-const ON = 1;                  // loop-membership values, held in the VL Var cells
-const OFF = 2;
-
-const graph = cellGraph('9x9');
-const geometry = graph.gridGeometry();
+const shape = new Shape('9x9', '0-9');
+const graph = cellGraph(shape);
 const gridCells = graph.cells();
 
-// The loop-membership Var cell paired with each grid cell (VL1..VL81).
-const loop = graph.makeOverlay('VL');
+// Loop next-direction codes on overlay VD (0 = off loop, 1..4 = outgoing step).
+const OFF = 0;
+const NORTH = 1;
+const EAST = 2;
+const SOUTH = 3;
+const WEST = 4;
+const ON_DIRS = [NORTH, EAST, SOUTH, WEST];
+const DIRS = [
+  { code: NORTH, dR: -1, dC: 0 },
+  { code: EAST, dR: 0, dC: 1 },
+  { code: SOUTH, dR: 1, dC: 0 },
+  { code: WEST, dR: 0, dC: -1 },
+];
 
-// Drawn clues.
+const dir = graph.makeOverlay('VD');
+// Step overlays VA..VJ (skipping VD): stepOverlays[k] holds the digit k steps
+// forward along the loop from each cell, or 0 when that cell is off the loop.
+const stepPrefixes = ['VA', 'VB', 'VC', 'VE', 'VF', 'VG', 'VH', 'VI', 'VJ'];
+const stepOverlays = [null, ...stepPrefixes.map(p => graph.makeOverlay(p))];
+const stepCellAt = (k, cell) => (k === 0 ? cell : stepOverlays[k].at(cell));
+
+// Drawn clues: 4 yellow-bordered circle underlays.
 const circles = ['R3C7', 'R7C6', 'R8C8', 'R9C6'];
-const dogCells = ['R6C6', 'R6C7'];   // named in the rules text as on the loop
-// Cage outlines and their printed totals, read off the drawn cages.
+
+// Drawn clues: 10 green dashed cages.
 const cages = [
   { total: 3, cells: ['R1C3', 'R1C4', 'R1C5'] },
   { total: 18, cells: ['R2C1', 'R3C1'] },
@@ -50,180 +56,212 @@ const cages = [
   { total: 17, cells: ['R8C5', 'R9C5'] },
   { total: 4, cells: ['R8C6'] },
 ];
-// Green numbers printed outside the frame: right of row 9, below column 8,
-// below column 9.
+
+// Drawn clues: 3 green outside value-sum clues (right R9, bottom C8, bottom C9).
 const outsideClues = [
   { total: 18, cells: graph.row(9) },
   { total: 3, cells: graph.column(8) },
   { total: 3, cells: graph.column(9) },
 ];
 
-// --- Loop membership: every cell is on (1) or off (2). ---
-const membership = [
-  loop.makeReplicate(new Given(loop.cells()[0], ON, OFF)),
-  ...loop.at(circles).map(cell => new Given(cell, OFF)),
-  ...loop.at(dogCells).map(cell => new Given(cell, ON)),
-];
+// 1D Var groups for effective values in cages (VK) and masked loop values in
+// outside-clued lines (VL).
+const cageCells = cages.flatMap(c => c.cells);
+const cageValVar = new Var('K', 'cageVal', cageCells.length);
+const cageValueByCell = new Map(cageCells.map((c, i) => [c, cageValVar.cell(i + 1)]));
 
-// --- Degree 2: each on cell has exactly two on-loop orthogonal neighbours. ---
-// Reads the membership of the cell, then of each neighbour. Off cells are free.
+const outsideCells = [...new Set(outsideClues.flatMap(c => c.cells))];
+const loopValVar = new Var('L', 'loopVal', outsideCells.length);
+const loopValueByCell = new Map(outsideCells.map((c, i) => [c, loopValVar.cell(i + 1)]));
+
+// --- Grid digits restricted back to 1..9 (0 is reserved for Var sentinels). ---
+const gridDomains = graph.makeReplicate(
+  new Given('R1C1', 1, 2, 3, 4, 5, 6, 7, 8, 9),
+);
+
+// --- Loop direction domains, dog start (R6C7 -> R6C6), and off-loop circles. ---
+const circleSet = new Set(circles);
+const dirDomains = gridCells.map(cell => {
+  if (cell === 'R6C7') return new Given(dir.at(cell), WEST);
+  if (circleSet.has(cell)) return new Given(dir.at(cell), OFF);
+  const allowed = [
+    OFF,
+    ...DIRS.filter(({ dR, dC }) => graph.step(cell, dR, dC)).map(d => d.code),
+  ];
+  return new Given(dir.at(cell), ...allowed);
+});
+
+// --- Orthogonal edge consistency (no branching, no 2-cycles, no orthogonal
+// self-touch): an off-loop cell cannot be pointed into, and two adjacent on-loop
+// cells must have strictly one pointing to the other. ---
+const horizEdgeKey = Pair.fnToKey((a, b) => {
+  if (a === OFF && b === OFF) return true;
+  if (a === OFF) return b !== WEST;
+  if (b === OFF) return a !== EAST;
+  return (a === EAST) !== (b === WEST);
+}, shape);
+const vertEdgeKey = Pair.fnToKey((a, b) => {
+  if (a === OFF && b === OFF) return true;
+  if (a === OFF) return b !== NORTH;
+  if (b === OFF) return a !== SOUTH;
+  return (a === SOUTH) !== (b === NORTH);
+}, shape);
+
+const horizEdges = dir.makeReplicate(
+  new Pair(horizEdgeKey, 'h-edge', dir.at('R1C1'), dir.at('R1C2')),
+  dir.at(gridCells.filter(c => graph.step(c, 0, 1))),
+);
+const vertEdges = dir.makeReplicate(
+  new Pair(vertEdgeKey, 'v-edge', dir.at('R1C1'), dir.at('R2C1')),
+  dir.at(gridCells.filter(c => graph.step(c, 1, 0))),
+);
+
+// --- Degree 2: each on-loop cell has exactly 2 on-loop orthogonal neighbours.
+// Combined with edge consistency and ConnectedValues, this yields one simple
+// directed closed loop with no orthogonal self-touch. ---
+// States: phase 'start' -> 'off' (absorb) or 'on' with onNeighbours in 0..2.
 const degreeMachine = NFA.encodeSpec({
   startState: { phase: 'start' },
-  transition: ({ phase, onNeighbours }, membership) => {
+  transition: ({ phase, onNeighbours }, value) => {
     if (phase === 'start') {
-      return membership === ON ? { phase: 'on', onNeighbours: 0 } : { phase: 'off' };
+      return value === OFF ? { phase: 'off' } : { phase: 'on', onNeighbours: 0 };
     }
     if (phase === 'off') return { phase: 'off' };
-    const count = onNeighbours + (membership === ON ? 1 : 0);
+    const count = onNeighbours + (value !== OFF ? 1 : 0);
     return count > 2 ? undefined : { phase: 'on', onNeighbours: count };
   },
   accept: ({ phase, onNeighbours }) => phase === 'off' || onNeighbours === 2,
-}, geometry.numValues);
-const degrees = gridCells.map(cell => new NFA(degreeMachine, 'degree',
-  ...loop.at([cell, ...graph.neighbours(cell)])));
+}, shape);
 
-// --- No diagonal self-touch: forbid a 2x2 whose only on cells are a diagonal. ---
-// Two on-loop cells sharing only a corner are non-consecutive along the loop
-// unless one of the other two cells of their 2x2 is the turn that joins them.
-// Reads the four membership cells of a 2x2 block, left-to-right, top-to-bottom.
+const degrees = gridCells.map(cell => new NFA(
+  degreeMachine,
+  'degree',
+  ...dir.at([cell, ...graph.neighbours(cell)]),
+));
+
+// --- No diagonal self-touch: reject any 2x2 whose only on-loop cells form a
+// diagonal pair (3-cell L-turns are allowed). ---
+// States: accumulates up to 4 on/off booleans, then 'ok' once verified.
 const noDiagonalTouchMachine = NFA.encodeSpec({
-  // `block` accumulates the 2x2's membership flags, and becomes null once the
-  // block has passed the check (all further symbols are absorbed).
   startState: { block: [] },
-  transition: ({ block }, membership) => {
+  transition: ({ block }, value) => {
     if (block === null) return { block: null };
-    const next = [...block, membership === ON];
+    const next = [...block, value !== OFF];
     if (next.length < 4) return { block: next };
-    const [topLeft, topRight, bottomLeft, bottomRight] = next;
-    const diagonalOnly =
-      (topLeft && bottomRight && !topRight && !bottomLeft) ||
-      (topRight && bottomLeft && !topLeft && !bottomRight);
+    const [nw, ne, sw, se] = next;
+    const diagonalOnly = (nw && se && !ne && !sw) || (ne && sw && !nw && !se);
     return diagonalOnly ? undefined : { block: null };
   },
   accept: ({ block }) => block === null,
-}, geometry.numValues);
-// One template on the top-left block, replicated to every other 2x2 block.
-// Cells on the bottom/right edge start no 2x2 block.
-const blockStarts = gridCells.filter(cell => graph.block(cell, 2, 2));
-const noDiagonalTouches = loop.makeReplicate(
-  new NFA(noDiagonalTouchMachine, 'no-touch',
-    ...loop.at(graph.block(gridCells[0], 2, 2))),
-  loop.at(blockStarts));
+}, shape);
 
-// --- Circle counts: the circle's digit equals the number of its king
-// neighbours that are on the loop. Reads the digit, then each neighbour's
-// membership, counting up to the digit and rejecting an overshoot.
-const countMachine = NFA.encodeSpec({
+const noDiagonalTouches = dir.makeReplicate(
+  new NFA(noDiagonalTouchMachine, 'no-touch', ...dir.at(graph.block('R1C1', 2, 2))),
+  dir.at(gridCells.filter(c => graph.block(c, 2, 2))),
+);
+
+// --- Step-shifted digit layers: F[k](c) = F[k-1](next(c)) on loop, else 0. ---
+const stepTransitions = [1, 2, 3, 4, 5, 6, 7, 8, 9].flatMap(k =>
+  gridCells.map(cell => new Or([
+    new And([new Given(dir.at(cell), OFF), new Given(stepCellAt(k, cell), 0)]),
+    ...DIRS
+      .map(({ code, dR, dC }) => ({ code, next: graph.step(cell, dR, dC) }))
+      .filter(({ next }) => next)
+      .map(({ code, next }) => new And([
+        new Given(dir.at(cell), code),
+        new SameValues(2, stepCellAt(k, cell), stepCellAt(k - 1, next)),
+      ])),
+  ])),
+);
+
+// --- Loop German whispers: for every on-loop cell (F[1] != 0), its digit and
+// the next loop cell's digit F[1] differ by at least 5. ---
+const whisperKey = Pair.fnToKey(
+  (digit, nextDigit) => nextDigit === 0 || Math.abs(digit - nextDigit) >= 5,
+  shape,
+);
+const whispers = gridCells.map(cell => new Pair(
+  whisperKey,
+  'whisper',
+  cell,
+  stepOverlays[1].at(cell),
+));
+
+// --- Doppel-Dog values for cage cells (own digit off-loop, F[D] on-loop). ---
+const cageValueLinks = cageCells.map(cell => {
+  const vk = cageValueByCell.get(cell);
+  return new Or([
+    new And([new Given(dir.at(cell), OFF), new SameValues(2, vk, cell)]),
+    ...[1, 2, 3, 4, 5, 6, 7, 8, 9].map(d => new And([
+      new Given(dir.at(cell), ...ON_DIRS),
+      new Given(cell, d),
+      new SameValues(2, vk, stepOverlays[d].at(cell)),
+    ])),
+  ]);
+});
+
+const cageSums = cages.map(({ total, cells }) => (
+  cells.length === 1
+    ? new Given(cageValueByCell.get(cells[0]), total)
+    : new Sum(total, ...cells.map(c => cageValueByCell.get(c)))
+));
+
+// --- Masked loop values for outside clues (0 off-loop, F[D] on-loop). ---
+const outsideValueLinks = outsideCells.map(cell => {
+  const vl = loopValueByCell.get(cell);
+  return new Or([
+    new And([new Given(dir.at(cell), OFF), new Given(vl, 0)]),
+    ...[1, 2, 3, 4, 5, 6, 7, 8, 9].map(d => new And([
+      new Given(dir.at(cell), ...ON_DIRS),
+      new Given(cell, d),
+      new SameValues(2, vl, stepOverlays[d].at(cell)),
+    ])),
+  ]);
+});
+
+const outsideSums = outsideClues.map(({ total, cells }) => new Sum(
+  total,
+  ...cells.map(c => loopValueByCell.get(c)),
+));
+
+// --- Circle counts: circle digit equals count of on-loop king neighbours. ---
+// States: target (circle digit, null before first symbol), count of on-loop
+// king neighbours seen so far (pruned when exceeding target).
+const circleCountMachine = NFA.encodeSpec({
   startState: { target: null, count: 0 },
   transition: ({ target, count }, value) => {
-    if (target === null) return { target: value, count: 0 };   // the circle's digit
-    const next = count + (value === ON ? 1 : 0);
+    if (target === null) return { target: value, count: 0 };
+    const next = count + (value !== OFF ? 1 : 0);
     return next > target ? undefined : { target, count: next };
   },
   accept: ({ target, count }) => target !== null && count === target,
-}, geometry.numValues);
-const circleCounts = circles.map(cell => new NFA(countMachine, 'count',
-  cell, ...loop.at(graph.kingNeighbours(cell))));
+}, shape);
 
-// --- Loop whispers: two on-loop cells that are orthogonally adjacent are
-// consecutive along the loop (a degree-2 loop that never touches itself has no
-// other way for two of its cells to be adjacent), so the >= 5 difference
-// applies to exactly these pairs. Reads (membership, digit) for each cell; if
-// either is off the loop the pair is unconstrained and the remaining symbols
-// are absorbed by a skip countdown.
-const whisperMachine = NFA.encodeSpec({
-  startState: { phase: 'aOn' },
-  transition: (state, value) => {
-    switch (state.phase) {
-      case 'aOn':
-        return value === ON ? { phase: 'aDigit' } : { phase: 'skip', left: 3 };
-      case 'aDigit':
-        return { phase: 'bOn', aDigit: value };
-      case 'bOn':
-        return value === ON
-          ? { phase: 'bDigit', aDigit: state.aDigit }
-          : { phase: 'skip', left: 1 };
-      case 'bDigit':
-        return Math.abs(state.aDigit - value) >= 5 ? { phase: 'done' } : undefined;
-      case 'skip':
-        return state.left > 1 ? { phase: 'skip', left: state.left - 1 } : { phase: 'done' };
-    }
-  },
-  accept: ({ phase }) => phase === 'done',
-}, geometry.numValues);
-// Right/down steps only: each orthogonal pair is covered once. The step falls
-// off the grid at the last column/row.
-const whispers = gridCells.flatMap(cell => [[0, 1], [1, 0]]
-  .map(([dR, dC]) => graph.step(cell, dR, dC))
-  .filter(Boolean)
-  .map(other => new NFA(whisperMachine, 'whisper',
-    loop.at(cell), cell, loop.at(other), other)));
-
-// --- Value layer. Only the cells a cage or an outside clue reads need a value,
-// so the VV overlay covers exactly those, in grid order.
-const cluedCells = new Set([
-  ...cages.flatMap(cage => cage.cells),
-  ...outsideClues.flatMap(clue => clue.cells),
-]);
-const valueCells = gridCells.filter(cell => cluedCells.has(cell));
-const values = graph.makeOverlay('VV', valueCells);
-
-// A cell off the loop has value equal to its digit; a loop cell's value is left
-// free (see the omitted rule above). Reads (membership, digit, value).
-const valueMachine = NFA.encodeSpec({
-  startState: { phase: 'membership' },
-  transition: (state, value) => {
-    switch (state.phase) {
-      case 'membership':
-        return value === ON ? { phase: 'skip', left: 2 } : { phase: 'digit' };
-      case 'digit':
-        return { phase: 'value', digit: value };
-      case 'value':
-        return value === state.digit ? { phase: 'done' } : undefined;
-      case 'skip':
-        return state.left > 1 ? { phase: 'skip', left: state.left - 1 } : { phase: 'done' };
-    }
-  },
-  accept: ({ phase }) => phase === 'done',
-}, geometry.numValues);
-const valueLinks = valueCells.map(cell => new NFA(valueMachine, 'value',
-  loop.at(cell), cell, values.at(cell)));
-
-// --- Cage totals, over the value layer.
-const cageSums = cages.map(cage => new Sum(cage.total, ...values.at(cage.cells)));
-
-// --- Outside clues: the values of the line's loop cells sum to the total.
-// Reads (membership, value) per cell along the line, accumulating the value only
-// where the cell is on the loop. Values are at least 1, so a running total past
-// the clue can never come back down and is rejected on the spot.
-const outsideMachine = total => NFA.encodeSpec({
-  // `on` is null while the next symbol is a membership flag, and holds that
-  // flag while the next symbol is the paired value.
-  startState: { sum: 0, on: null },
-  transition: ({ sum, on }, value) => {
-    if (on === null) return { sum, on: value === ON };
-    const next = sum + (on ? value : 0);
-    return next > total ? undefined : { sum: next, on: null };
-  },
-  accept: ({ sum, on }) => on === null && sum === total,
-}, geometry.numValues);
-const outsideSums = outsideClues.map(clue => new NFA(
-  outsideMachine(clue.total), `outside-${clue.total}`,
-  ...clue.cells.flatMap(cell => [loop.at(cell), values.at(cell)])));
+const circleCounts = circles.map(cell => new NFA(
+  circleCountMachine,
+  'circle-count',
+  cell,
+  ...dir.at(graph.kingNeighbours(cell)),
+));
 
 return [
-  new Shape('9x9'),
-  loop.toVar('loop'),
-  values.toVar('value'),
-  ...membership,
-  // Single loop: the on-loop cells form one orthogonally-connected region.
-  // Connected plus 2-regular under orthogonal adjacency is one simple cycle.
-  new ConnectedValues('VL', ON),
+  shape,
+  dir.toVar('dir'),
+  ...stepOverlays.slice(1).map((ov, i) => ov.toVar(`step${i + 1}`)),
+  cageValVar,
+  loopValVar,
+  gridDomains,
+  ...dirDomains,
+  new ConnectedValues('VD', ON_DIRS),
+  horizEdges,
+  vertEdges,
   ...degrees,
   noDiagonalTouches,
-  ...circleCounts,
+  ...stepTransitions,
   ...whispers,
-  ...valueLinks,
+  ...cageValueLinks,
   ...cageSums,
+  ...outsideValueLinks,
   ...outsideSums,
+  ...circleCounts,
 ];

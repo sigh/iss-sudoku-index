@@ -3,30 +3,21 @@
 // Video: https://www.youtube.com/watch?v=sySookHrVlQ
 // Source: https://app.crackingthecryptic.com/sudoku/pntP7GhPHF
 
-// Rules: normal sudoku. A black dot joins digits in a 1:2 ratio, a white dot
-// joins consecutive digits; not all dots are given (no negative constraint).
-// The 28 single-cell cages are "Schrodinger cells": each contains one of two
-// values, and after every regular (uncaged) cell is filled, every Schrodinger
-// cell must remain unresolved -- both of its values must allow a valid sudoku
-// solution.
-//
-// Encoded: the regular cells' digits, the dots, and "every Schrodinger cell
-// remains unresolved": for each Schrodinger cell at least two digits each
-// complete a valid grid over the regular cells.
-// Omitted: the exact count in "contain one of 2 values" -- that no THIRD digit
-// in a Schrodinger cell completes a valid grid. That clause quantifies over
-// every completion at once and has no encoding as a constraint on one grid.
-//
-// Model: the main grid holds one valid completion of the regular cells. Each
-// Schrodinger cell also gets a witness layer of 28 cells, one per Schrodinger
-// cell, which together with the grid's regular cells forms another valid
-// completion, differing from the grid at the cell it witnesses. A Schrodinger
-// cell's two values are its grid digit and its own layer's digit.
+// Rules: Normal 9x9 sudoku. Black dots separate digits in a 1:2 ratio; white
+// dots separate consecutive digits (not all dots given). Single-cell cages
+// mark 28 Schrodinger cells: after all regular cells are filled, every
+// Schrodinger cell must remain unresolved (each has 2 values that both allow
+// for a valid solution).
+// Encoded: normal sudoku, all 8 dots, and the unresolved (at-least-2-values)
+// condition via one witness completion Var layer per Schrodinger cell.
+// Omitted: the universal "exactly 2 values" upper bound (no third value
+// allows a valid completion for any Schrodinger cell).
 
 const shape = new Shape('9x9');
+const graph = cellGraph('9x9');
 
-// The 28 single-cell cages, from the drawn cage outlines.
-const SCHRODINGER = [
+// 28 single-cell cages drawn in the grid, in row-major order.
+const schrodingerCells = [
   'R1C3', 'R1C5', 'R1C7', 'R1C9',
   'R2C1', 'R2C2', 'R2C5', 'R2C9',
   'R3C3', 'R3C7',
@@ -36,62 +27,59 @@ const SCHRODINGER = [
   'R7C3', 'R7C9',
   'R9C1', 'R9C2', 'R9C8',
 ];
-// The 8 edge dots, from the drawn overlays (white fill / black fill).
-const WHITE_DOTS = [
-  ['R1C1', 'R2C1'], ['R2C2', 'R2C3'], ['R3C6', 'R4C6'],
-  ['R5C3', 'R5C4'], ['R7C1', 'R7C2'], ['R9C3', 'R9C4'],
+const schrodingerSet = new Set(schrodingerCells);
+
+// 2 black dots and 6 white dots drawn on cell edges.
+const blackDots = [
+  ['R9C1', 'R9C2'],
+  ['R5C6', 'R6C6'],
 ];
-const BLACK_DOTS = [['R5C6', 'R6C6'], ['R9C1', 'R9C2']];
-
-const graph = cellGraph(shape);
-const isSchrodinger = new Set(SCHRODINGER);
-const slot = new Map(SCHRODINGER.map((cell, i) => [cell, i + 1]));
-
-// The grid is one valid completion: sudoku plus the dots.
-const gridDots = [
-  ...WHITE_DOTS.map(([a, b]) => new WhiteDot(a, b)),
-  ...BLACK_DOTS.map(([a, b]) => new BlackDot(a, b)),
+const whiteDots = [
+  ['R1C1', 'R2C1'],
+  ['R2C2', 'R2C3'],
+  ['R3C6', 'R4C6'],
+  ['R5C3', 'R5C4'],
+  ['R7C1', 'R7C2'],
+  ['R9C3', 'R9C4'],
 ];
 
-const consecutiveKey = Pair.fnToKey((a, b) => Math.abs(a - b) === 1, shape);
-const ratioKey = Pair.fnToKey((a, b) => a === 2 * b || b === 2 * a, shape);
-const lessKey = Pair.fnToKey((a, b) => a < b, shape);
+// Pair predicates for dots restated on witness Var layers (BlackDot/WhiteDot
+// require adjacent grid cells).
+const blackDotKey = Pair.fnToKey((a, b) => a === 2 * b || b === 2 * a, shape);
+const whiteDotKey = Pair.fnToKey((a, b) => Math.abs(a - b) === 1, shape);
 
-// One witness layer per Schrodinger cell, named after the cell it witnesses
-// with rows and columns as letters A-I: R2C1 -> 'BA', cells VBA1..VBA28.
-const letter = (n) => String.fromCharCode(64 + n);
-const layers = SCHRODINGER.map((cell) => {
-  const { row, col } = parseCellId(cell);
-  return new Var(letter(row) + letter(col), `witness for ${cell}`,
-    SCHRODINGER.length);
+// Houses and dots that touch at least one Schrodinger cell must also hold in
+// each witness completion (regular cells stay fixed to the main grid).
+const mixedHouses = graph.rowsColumnsBoxes().filter(
+  house => house.some(cell => schrodingerSet.has(cell)));
+const touchedBlackDots = blackDots.filter(
+  ([a, b]) => schrodingerSet.has(a) || schrodingerSet.has(b));
+const touchedWhiteDots = whiteDots.filter(
+  ([a, b]) => schrodingerSet.has(a) || schrodingerSet.has(b));
+
+// Witness completion for each Schrodinger cell: a 28-slot Var layer replacing
+// the Schrodinger cells while keeping regular cells fixed, differing from the
+// main grid at its target cell.
+const prefixFor = (i) =>
+  'V' + String.fromCharCode(65 + Math.floor(i / 26)) + String.fromCharCode(65 + (i % 26));
+
+const witnessConstraints = schrodingerCells.flatMap((target, i) => {
+  const overlay = graph.makeOverlay(prefixFor(i), schrodingerCells);
+  const inLayer = (cell) => overlay.at(cell) || cell;
+  return [
+    overlay.toVar(`witness ${target}`),
+    new AllDifferent(target, overlay.at(target)),
+    ...mixedHouses.map(house => new AllDifferent(...house.map(inLayer))),
+    ...touchedBlackDots.map(
+      ([a, b]) => new Pair(blackDotKey, 'ratio 1:2', inLayer(a), inLayer(b))),
+    ...touchedWhiteDots.map(
+      ([a, b]) => new Pair(whiteDotKey, 'consecutive', inLayer(a), inLayer(b))),
+  ];
 });
 
-// In a layer, a regular cell is read from the grid and a Schrodinger cell
-// from the layer's own slot for it.
-const inLayer = (layer, cell) =>
-  isSchrodinger.has(cell) ? layer.cell(slot.get(cell)) : cell;
-
-// Houses containing a Schrodinger cell; the others are already all-different
-// in the grid and are unchanged in every layer.
-const mixedHouses = graph.rowsColumnsBoxes()
-  .filter((house) => house.some((cell) => isSchrodinger.has(cell)));
-const layerWhiteDots = WHITE_DOTS.filter((d) => d.some((c) => isSchrodinger.has(c)));
-const layerBlackDots = BLACK_DOTS.filter((d) => d.some((c) => isSchrodinger.has(c)));
-
-const witnesses = layers.flatMap((layer, i) => [
-  ...mixedHouses.map((house) =>
-    new AllDifferent(...house.map((cell) => inLayer(layer, cell)))),
-  ...layerWhiteDots.map(([a, b]) =>
-    new Pair(consecutiveKey, 'white dot', inLayer(layer, a), inLayer(layer, b))),
-  ...layerBlackDots.map(([a, b]) =>
-    new Pair(ratioKey, 'black dot', inLayer(layer, a), inLayer(layer, b))),
-  // The witnessed cell differs from the grid.
-  new AllDifferent(SCHRODINGER[i], layer.cell(i + 1)),
-]);
-
-// Which of a Schrodinger cell's completions sits in the grid is an artifact of
-// this model, not a rule: pin the grid to hold the smaller of R1C3's two values.
-const pin = new Pair(lessKey, 'grid holds the smaller value at R1C3',
-  SCHRODINGER[0], layers[0].cell(1));
-
-return [shape, ...gridDots, ...layers, ...witnesses, pin];
+return [
+  shape,
+  ...blackDots.map(([a, b]) => new BlackDot(a, b)),
+  ...whiteDots.map(([a, b]) => new WhiteDot(a, b)),
+  ...witnessConstraints,
+];

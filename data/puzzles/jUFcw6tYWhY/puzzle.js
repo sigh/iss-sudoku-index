@@ -1,33 +1,29 @@
-// Title: Pie Are Squared
+// Title: PiE Are Squared
 // Author: Nathan Gilbert
 // Video: https://www.youtube.com/watch?v=jUFcw6tYWhY
 // Source: https://cracking-the-cryptic.web.app/sudoku/2DgHftDF3D
 
-// Normal 9x9 sudoku: each row, each column and each of the nine 3x3 boxes
-// holds 1-9 once. The board carries no given digits.
-//
-// Nine bare numerals are printed outside the grid, above columns 1, 3, 5, 7, 9
-// and to the left of rows 2, 4, 6, 8. They are encoded as sandwich sums: in
-// that row or column the digits lying strictly between the 1 and the 9 add to
-// the printed number. Grounds for the reading, the source carrying no rules
-// text: the clues have no arrow head or comparison sign, so they address the
-// whole lane they face rather than a diagonal, and they appear only on the top
-// and left edges -- the placement a sandwich clue is restricted to. The video
-// whose description links this source calls the puzzle a sandwich sudoku.
-//
-// Omitted rules. The source publishes no rules text of any kind, and none of
-// the 23 dashed cages prints a total, so whatever rule the cages state cannot
-// be recovered from the board. Only the standard cage convention is encoded
-// here -- the digits of a cage are all different, written as a cage of total 0
-// -- so the further cage rule implied by the video's word "hybrid" is left
-// out, and so is the meaning of the flat grey, blue and green fill on three of
-// the cages, which nothing drawn or written explains.
+// Rules (from video rules panel and spoken confirmation):
+// - Normal 9x9 sudoku rules apply.
+// - Outside clues give the sum of digits sandwiched between 1 and 9 in that
+//   row or column.
+// - Killer cages: digits do not repeat within a cage, and the sum of the
+//   digits in each cage must be a square number.
+// Note: Shading on the P, I, and E cages in the web app is decorative only
+// (absent from the video grid and unmentioned in the rules).
 
-const geometry = cellGeometry('9x9');
 const graph = cellGraph('9x9');
+const geometry = graph.gridGeometry();
 
-// Cage outlines in the order the source draws them, none carrying a total.
-// The 23 cages cover 80 cells; R7C9 lies outside every one of them.
+// Outside sandwich clues from top/left text overlays.
+const sandwiches = [
+  [3, graph.column(1)], [14, graph.column(3)], [15, graph.column(5)],
+  [9, graph.column(7)], [27, graph.column(9)],
+  [27, graph.row(2)], [18, graph.row(4)], [28, graph.row(6)],
+  [18, graph.row(8)],
+].map(([total, cells]) => Sandwich.fromCells(total, cells, geometry));
+
+// All 23 cages from the drawn dashed cage regions (R7C9 is uncaged).
 const cages = [
   ['R1C1'],
   ['R1C2', 'R1C3', 'R1C4'],
@@ -54,21 +50,39 @@ const cages = [
   ['R9C9'],
 ];
 
-// Seven of the cages hold a single cell, where "all different" says nothing,
-// so only the multi-cell outlines are emitted.
-const multiCellCages = cages.filter(cells => cells.length > 1);
+// Square totals reachable by n distinct digits in 1..9:
+// min sum = n(n+1)/2, max sum = n(19-n)/2.
+const squareSumsForLength = (n) => {
+  const minSum = (n * (n + 1)) / 2;
+  const maxSum = (n * (19 - n)) / 2;
+  const sums = [];
+  for (let k = 1; k * k <= maxSum; k++) {
+    if (k * k >= minSum) sums.push(k * k);
+  }
+  return sums;
+};
 
-// Sandwich clues exactly as printed: [lane index, sum].
-const columnClues = [[1, 3], [3, 14], [5, 15], [7, 9], [9, 27]];
-const rowClues = [[2, 27], [4, 18], [6, 28], [8, 18]];
+// Each cage has distinct digits (Cage) and a square sum:
+// - 1-cell cages restrict the cell to {1, 4, 9} via Given alongside Cage(0).
+// - 7- and 8-cell cages have only one reachable square sum (36), so Cage(36).
+// - Other cages factor out Cage(0) (unconditional AllDifferent) and disjoin
+//   the reachable square totals with Or(Sum(...)).
+const cageConstraints = cages.flatMap((cells) => {
+  const sums = squareSumsForLength(cells.length);
+  if (cells.length === 1) {
+    return [new Cage(0, ...cells), new Given(cells[0], ...sums)];
+  }
+  if (sums.length === 1) {
+    return [new Cage(sums[0], ...cells)];
+  }
+  return [
+    new Cage(0, ...cells),
+    new Or(sums.map((s) => new Sum(s, ...cells))),
+  ];
+});
 
 return [
   new Shape('9x9'),
-
-  ...multiCellCages.map(cells => new Cage(0, ...cells)),
-
-  ...columnClues.map(
-    ([col, sum]) => Sandwich.fromCells(sum, graph.column(col), geometry)),
-  ...rowClues.map(
-    ([row, sum]) => Sandwich.fromCells(sum, graph.row(row), geometry)),
+  ...sandwiches,
+  ...cageConstraints,
 ];

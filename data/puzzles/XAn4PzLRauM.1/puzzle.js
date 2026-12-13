@@ -3,248 +3,199 @@
 // Video: https://www.youtube.com/watch?v=XAn4PzLRauM
 // Source: https://tinyurl.com/48wx9su7
 
-// Rules: draw a non-intersecting path through the centres of some cells which
-// passes through every white circle and no black circles. Grey circles mark the
-// ends of the path. Between each pair of circles the path uses, the path must
-// turn exactly twice, and both turns must be in the same direction.
+// Rules: Draw a non-intersecting orthogonal path through the centers of some
+// cells of the 8x8 grid passing through every white circle and no black
+// circles, with the two grey circles (R1C1, R8C8) as the path ends. Between
+// each pair of circles the path uses, the path must turn exactly twice, and
+// both turns must be in the same direction.
 //
-// Omitted: which of the two non-grey circle groups is white and which is black.
-// The drawing stores each circle's colour as a numeric fill id (grey = 9 at the
-// two path ends, and 7 circles each at ids 8 and 2), and nothing available maps
-// those ids to named colours. The encoding therefore disjoins over the two
-// possible assignments instead of committing to one, so it admits both puzzles.
+// Reading of "between each pair of circles": turns are counted strictly at
+// non-circle cells between consecutive circles on the path; a turn at a white
+// circle itself belongs to neither adjoining segment (symmetric under path
+// reversal, and white R2C1 cannot connect directly to grey R1C1 so it must
+// turn between R2C2 and R3C1).
 //
-// The grid carries no digits. The board itself is the path layer: each cell
-// holds a shape code saying which of its four edges the path uses.
+// Representation:
+// - The 8x8 Raw board holds a directed path code (values 1..13) oriented from
+//   R1C1 to R8C8: 1 = off-path, and 2..13 = the 12 ordered (inSide, outSide)
+//   pairs with inSide !== outSide. Giving R1C1 a phantom off-grid incoming
+//   side (L) and R8C8 a phantom off-grid outgoing side (R) keeps every on-path
+//   cell in the same 12-code alphabet while fixing orientation without loss of
+//   generality.
+// - Overlay VT (8x8, values 1..6) carries the cumulative turn state after each
+//   cell since the previous circle (off, 0 turns, 1/2 left turns, 1/2 right
+//   turns), reset to 0 at every grey/white circle.
+// - Expanded overlay VL (15x15, values 1..2) places board cells at odd
+//   (2r-1, 2c-1) nodes, orthogonal edges at mixed-parity nodes, and unused
+//   corners at even (2r, 2c) nodes; ConnectedValues('VL', ON) forbids disjoint
+//   cycles while allowing the path to run orthogonally alongside itself.
 
-const OFF = 1, HORIZ = 2, VERT = 3, UL = 4, UR = 5, DL = 6, DR = 7;
-const UP = 0, RIGHT = 1, DOWN = 2, LEFT = 3;   // clockwise, so +1 is a right turn
-const SHAPE_DIRS = {
-  [OFF]: [], [HORIZ]: [LEFT, RIGHT], [VERT]: [UP, DOWN],
-  [UL]: [UP, LEFT], [UR]: [UP, RIGHT], [DL]: [DOWN, LEFT], [DR]: [DOWN, RIGHT],
-};
-const ALL_SHAPES = [OFF, HORIZ, VERT, UL, UR, DL, DR];
-const STEP = { [UP]: [-1, 0], [RIGHT]: [0, 1], [DOWN]: [1, 0], [LEFT]: [0, -1] };
-
-// Predecessor overlay: which of its own edges a path cell entered through.
-const PNONE = 1;
-const P_OF = { [UP]: 2, [RIGHT]: 3, [DOWN]: 4, [LEFT]: 5 };
-const DIR_OF_P = { 2: UP, 3: RIGHT, 4: DOWN, 5: LEFT };
-
-// Turn accumulator overlay: turns made since the last circle, with their
-// handedness. A2L/A2R are the two states a segment must be in when it reaches
-// the next circle.
-const AOFF = 1, A0 = 2, A1L = 3, A1R = 4, A2L = 5, A2R = 6;
-const advance = (a, turn) => {
-  if (a === AOFF) return undefined;
-  if (turn === 0) return a;                                  // straight on
-  if (turn === 1) return a === A0 ? A1R : a === A1R ? A2R : undefined;
-  if (turn === 3) return a === A0 ? A1L : a === A1L ? A2L : undefined;
-  return undefined;                                          // a reversal
-};
-
-// Position counters mod 8 and mod 9: consecutive along the path, so a closed
-// loop would need its length divisible by both. lcm(8, 9) = 72 > 64 cells, so
-// no loop can be numbered and the used cells are forced to be one open path.
-const NB = 8, BOFF = NB + 1;
-const NC = 9, COFF = NC + 1;
-
-const boardShape = new Shape('8x8', `1-${COFF}`, 'Raw');
-const graph = cellGraph(boardShape);
-const geometry = graph.gridGeometry();
-const gridCells = graph.cells();
-const pred = graph.makeOverlay('VP');
-const acc = graph.makeOverlay('VA');
-const posB = graph.makeOverlay('VB');
-const posC = graph.makeOverlay('VC');
-
-// Circles, transcribed from the drawing's 16 large circles by fill id:
-// id 9 (grey, the two path ends), then the two unidentified groups.
-const GREY = ['R1C1', 'R8C8'];
-const GROUP_8 = ['R2C1', 'R2C3', 'R2C7', 'R5C3', 'R5C6', 'R5C7', 'R6C5'];
-const GROUP_2 = ['R3C4', 'R4C2', 'R4C3', 'R4C6', 'R7C2', 'R7C6', 'R7C8'];
-const isCircle = new Set([...GREY, ...GROUP_8, ...GROUP_2]);
-
-// The two path ends are given a single edge leaving the grid, so every path cell
-// -- ends included -- uses exactly two edges and needs no separate degree-1
-// codes. R1C1 exits upwards and R8C8 downwards; both are grid corners, so the
-// choice only fixes which end the traversal starts from.
-const VIRTUAL_EDGE = { R1C1: UP, R8C8: DOWN };
-
-const inGrid = (cell, dir) => graph.step(cell, ...STEP[dir]) !== null;
-const edgeExists = (cell, dir) => inGrid(cell, dir) || VIRTUAL_EDGE[cell] === dir;
-const shapeDomain = (cell) => ALL_SHAPES.filter(s =>
-  SHAPE_DIRS[s].every(d => edgeExists(cell, d)) &&
-  (VIRTUAL_EDGE[cell] === undefined || SHAPE_DIRS[s].includes(VIRTUAL_EDGE[cell])));
-
-// The board alphabet is widened to 10 so the mod-9 counter fits, so every layer
-// holds values its own rule never uses. Each Var cell is given its layer's
-// domain, and the machines below reject an out-of-domain value rather than
-// reading it, since NFA compilation walks the whole alphabet.
-const MAX = { shape: DR, pred: P_OF[LEFT], acc: A2R, posB: BOFF, posC: COFF };
-
-// --- Per cell: the four overlays agree about whether the cell is on the path.
-const offAgree = NFA.encodeSpec({
-  startState: { phase: 0 },
-  transition: ({ phase, on, done }, value) => {
-    if (done) return undefined;   // the machine reads exactly its four cells
-    if (phase === 0) {
-      return value > MAX.shape ? undefined : { phase: 1, on: value !== OFF };
-    }
-    const [limit, sentinel] = phase === 1 ? [MAX.acc, AOFF]
-      : phase === 2 ? [MAX.posB, BOFF] : [MAX.posC, COFF];
-    if (value > limit || on !== (value !== sentinel)) return undefined;
-    return phase === 3 ? { done: true } : { phase: phase + 1, on };
-  },
-  accept: ({ done }) => done === true,
-}, geometry);
-
-// --- Per cell: the predecessor edge must be one the cell's shape actually uses,
-// and an off-path cell names no predecessor.
-const predUsesEdge = Pair.fnToKey((sh, p) => {
-  if (sh > MAX.shape || p > MAX.pred) return false;
-  if (sh === OFF) return p === PNONE;
-  return p !== PNONE && SHAPE_DIRS[sh].includes(DIR_OF_P[p]);
-}, geometry);
-
-const upTo = (limit) => Array.from({ length: limit }, (_, i) => i + 1);
-const domains = [[pred, MAX.pred], [acc, MAX.acc], [posB, MAX.posB]].map(
-  ([overlay, limit]) => overlay.makeReplicate(
-    new Given(overlay.at(gridCells[0]), ...upTo(limit))));
-
-const cellRules = gridCells.flatMap(cell => [
-  new Given(cell, ...shapeDomain(cell)),
-  new NFA(offAgree, 'on-path-agree', cell, acc.at(cell), posB.at(cell), posC.at(cell)),
-  new Pair(predUsesEdge, 'pred-edge', cell, pred.at(cell)),
-]);
-
-// --- Per adjacent pair: the two cells agree on whether their shared edge is
-// used, and a used edge is claimed as a predecessor edge by exactly one of its
-// two cells. That gives every path cell one predecessor and one successor, so
-// the used cells form disjoint chains and loops; the counters below remove the
-// loops and the pinned start below removes the reversed traversal.
-const memo = (fn) => { const m = new Map(); return k => (m.has(k) ? m : m.set(k, fn(k))).get(k); };
-const structure = memo((key) => {
-  const [dXY, dYX] = key.split(',').map(Number);
-  return NFA.encodeSpec({
-    startState: { phase: 0 },
-    transition: ({ phase, used, claimedX, done }, value) => {
-      if (done) return undefined;
-      if (phase < 2 && value > MAX.shape) return undefined;
-      if (phase >= 2 && value > MAX.pred) return undefined;
-      if (phase === 0) return { phase: 1, used: SHAPE_DIRS[value].includes(dXY) };
-      if (phase === 1) {
-        return SHAPE_DIRS[value].includes(dYX) === used ? { phase: 2, used } : undefined;
-      }
-      if (phase === 2) return { phase: 3, used, claimedX: value === P_OF[dXY] };
-      const claims = (claimedX ? 1 : 0) + (value === P_OF[dYX] ? 1 : 0);
-      return claims === (used ? 1 : 0) ? { done: true } : undefined;
-    },
-    accept: ({ done }) => done === true,
-  }, geometry);
-});
-
-// --- Per adjacent pair, per direction: when Y names X as its predecessor, the
-// turn accumulator and both position counters step from X to Y. Reading
-// [P(Y), S(Y), A(X), A(Y), B(X), B(Y), C(X), C(Y)] lets each pair of values
-// collapse back to "inactive or one required value", keeping the machine small.
-// Arriving at a circle demands the segment made its two same-handed turns and
-// restarts the count; the circle's own turn, being at a circle rather than
-// between two of them, is charged to neither segment.
-const propagate = memo((key) => {
-  const [dXY, dYX, circleY] = key.split(',');
-  const dIn = Number(dXY), entry = Number(dYX), isCircleY = circleY === '1';
-  return NFA.encodeSpec({
-    startState: { phase: 0 },
-    transition: (state, value) => {
-      const { phase, active } = state;
-      if (state.done) return undefined;
-      if (phase === 0) {
-        return value > MAX.pred ? undefined : { phase: 1, active: value === P_OF[entry] };
-      }
-      if (!active) return phase === 7 ? { done: true } : { phase: phase + 1, active: false };
-      if (phase === 1) {
-        if (value > MAX.shape) return undefined;
-        const dirs = SHAPE_DIRS[value];
-        if (!dirs.includes(entry)) return undefined;
-        const exit = dirs.find(d => d !== entry);
-        if (exit === undefined) return undefined;
-        const turn = (exit - dIn + 4) % 4;
-        return turn === 2 ? undefined : { phase: 2, active: true, turn };
-      }
-      if (phase === 2) {
-        if (value > MAX.acc) return undefined;
-        if (isCircleY) {
-          if (value !== A2L && value !== A2R) return undefined;
-          return { phase: 3, active: true, required: A0 };
-        }
-        const next = advance(value, state.turn);
-        return next === undefined ? undefined : { phase: 3, active: true, required: next };
-      }
-      if (phase === 4 || phase === 6) {
-        const modulus = phase === 4 ? NB : NC;
-        if (value > modulus) return undefined;             // the off-path sentinel
-        return { phase: phase + 1, active: true, required: (value % modulus) + 1 };
-      }
-      // phases 3, 5, 7 check the value the previous read determined.
-      if (value !== state.required) return undefined;
-      return phase === 7 ? { done: true } : { phase: phase + 1, active: true };
-    },
-    accept: ({ done }) => done === true,
-  }, geometry);
-});
-
-const OVERLAYS = [acc, posB, posC];
-const interleave = (from, to) => OVERLAYS.flatMap(o => [o.at(from), o.at(to)]);
-
-const pairRules = gridCells.flatMap(cell => {
-  return [[RIGHT, LEFT], [DOWN, UP]].flatMap(([dXY, dYX]) => {
-    const other = graph.step(cell, ...STEP[dXY]);
-    if (other === null) return [];
-    return [
-      new NFA(structure(`${dXY},${dYX}`), 'edge-join',
-        cell, other, pred.at(cell), pred.at(other)),
-      new NFA(propagate(`${dXY},${dYX},${isCircle.has(other) ? 1 : 0}`), 'step-fwd',
-        pred.at(other), other, ...interleave(cell, other)),
-      new NFA(propagate(`${dYX},${dXY},${isCircle.has(cell) ? 1 : 0}`), 'step-back',
-        pred.at(cell), cell, ...interleave(other, cell)),
-    ];
-  });
-});
-
-// --- The traversal starts at R1C1: its predecessor edge is the one leaving the
-// grid, and its counters are seeded there. Both pin artefacts of this encoding
-// (a direction and an origin for the numbering), not anything the rules leave
-// open -- without them each solution appears once reversed and once per counter
-// offset.
-const seam = [
-  new Given(pred.at('R1C1'), P_OF[VIRTUAL_EDGE['R1C1']]),
-  new Given(acc.at('R1C1'), A0),
-  new Given(posB.at('R1C1'), 1),
-  new Given(posC.at('R1C1'), 1),
-  new Given(pred.at('R8C8'), ...Object.values(P_OF)
-    .filter(p => p !== P_OF[VIRTUAL_EDGE['R8C8']])),
+const U = 0, R = 1, D = 2, L = 3;
+const OFF = 1;
+const CODE_DIRS = [
+  null, null,
+  [U, R], [U, D], [U, L],
+  [R, U], [R, D], [R, L],
+  [D, U], [D, R], [D, L],
+  [L, U], [L, R], [L, D],
 ];
+const ALL_CODES = Array.from({ length: 13 }, (_, i) => i + 1);
+const ON_CODES = ALL_CODES.slice(1);
+const inSide = c => (c === OFF ? -1 : CODE_DIRS[c][0]);
+const outSide = c => (c === OFF ? -1 : CODE_DIRS[c][1]);
+const usesSide = (c, dir) => c !== OFF && (CODE_DIRS[c][0] === dir || CODE_DIRS[c][1] === dir);
+// Travel enters moving opposite inSide and leaves moving toward outSide:
+// delta 0 = straight ('S'), 1 = clockwise/right ('R'), 3 = counterclockwise/left ('L').
+const turnOf = c => {
+  const delta = (outSide(c) - ((inSide(c) + 2) % 4) + 4) % 4;
+  return delta === 0 ? 'S' : delta === 1 ? 'R' : 'L';
+};
 
-// --- The circles. Grey ends are on the path by their shape domains above. One
-// of the remaining groups is white (every circle on the path) and the other
-// black (every circle off it); the drawing does not say which way round.
-const onPath = (cell) => new Given(cell, ...shapeDomain(cell).filter(s => s !== OFF));
-const offPath = (cell) => new Given(cell, OFF);
-const colouring = new Or([
-  new And([...GROUP_8.map(onPath), ...GROUP_2.map(offPath)]),
-  new And([...GROUP_2.map(onPath), ...GROUP_8.map(offPath)]),
-]);
+// Drawn circle clues (16 cell-centred circle_L symbols by fill style).
+const START = 'R1C1';
+const END = 'R8C8';
+const WHITE_CIRCLES = new Set(['R2C1', 'R2C3', 'R2C7', 'R5C3', 'R5C6', 'R5C7', 'R6C5']);
+const BLACK_CIRCLES = new Set(['R3C4', 'R4C2', 'R4C3', 'R4C6', 'R7C2', 'R7C6', 'R7C8']);
+const PATH_CIRCLES = new Set([START, END, ...WHITE_CIRCLES]);
+
+const T_OFF = 1, T_0 = 2, T_L1 = 3, T_L2 = 4, T_R1 = 5, T_R2 = 6;
+const advanceTurn = (t, turn) => {
+  if (t === T_OFF) return undefined;
+  if (turn === 'S') return t;
+  if (turn === 'L') return t === T_0 ? T_L1 : t === T_L1 ? T_L2 : undefined;
+  return t === T_0 ? T_R1 : t === T_R1 ? T_R2 : undefined;
+};
+const isCompleteSegment = t => t === T_L2 || t === T_R2;
+
+const shape = new Shape('8x8', '1-13', 'Raw');
+const graph = cellGraph(shape);
+const gridCells = graph.cells();
+const vt = graph.makeOverlay('VT');
+
+// --- Board cell domains: endpoints, circle membership, and grid borders.
+const boardDomains = gridCells.map(cell => {
+  if (cell === START) {
+    return new Given(cell, ...ON_CODES.filter(c => inSide(c) === L && (outSide(c) === R || outSide(c) === D)));
+  }
+  if (cell === END) {
+    return new Given(cell, ...ON_CODES.filter(c => (inSide(c) === U || inSide(c) === L) && outSide(c) === R));
+  }
+  if (BLACK_CIRCLES.has(cell)) return new Given(cell, OFF);
+  const { row, col } = parseCellId(cell);
+  const pool = WHITE_CIRCLES.has(cell) ? ON_CODES : ALL_CODES;
+  const allowed = pool.filter(c =>
+    !(row === 1 && usesSide(c, U)) && !(row === 8 && usesSide(c, D)) &&
+    !(col === 1 && usesSide(c, L)) && !(col === 8 && usesSide(c, R)));
+  return new Given(cell, ...allowed);
+});
+
+// --- Turn-state domains and off-path coupling.
+// Every circle on the path starts a fresh segment (VT = T_0); off-path cells
+// hold T_OFF iff their board code is OFF.
+const vtDomain = vt.makeReplicate(new Given(vt.at('R1C1'), T_OFF, T_0, T_L1, T_L2, T_R1, T_R2));
+const vtCirclePins = Array.from(PATH_CIRCLES, c => new Given(vt.at(c), T_0));
+const vtOffKey = Pair.fnToKey((b, t) => (b === OFF) === (t === T_OFF), shape);
+const vtOffPairs = gridCells.map(c => new Pair(vtOffKey, 'vt-off', c, vt.at(c)));
+
+// --- Directed edge agreement and U-turn state transitions.
+// Reads [boardA, boardB, vtA, vtB] across an orthogonal pair (A, B) where side
+// toB of A meets side toA of B. Phases:
+// - 'a' -> 'b_ab' (A exits to B), 'b_ba' (A enters from B), or 'b_no' (unused)
+// - 'b_*' checks B's matching side, then branches to 'ta_ab' / 'ta_ba' / 'sk1'
+// - 'ta_*' / 'tb_*' verify that stepping into a circle requires vt in {L2, R2}
+//   and resets to T_0, while stepping into a non-circle advances vt by that
+//   cell's turn (S keeps state, L/R increments matching turn up to 2).
+const buildEdgeSpec = (toB, toA, circleA, circleB) => NFA.encodeSpec({
+  startState: { p: 'a' },
+  transition: (s, v) => {
+    if (s.p === 'a') {
+      if (outSide(v) === toB) return { p: 'b_ab' };
+      if (inSide(v) === toB) return { p: 'b_ba', tA: circleA ? 'C' : turnOf(v) };
+      return { p: 'b_no' };
+    }
+    if (s.p === 'b_ab') {
+      if (inSide(v) !== toA) return undefined;
+      return { p: 'ta_ab', tB: circleB ? 'C' : turnOf(v) };
+    }
+    if (s.p === 'b_ba') {
+      if (outSide(v) !== toA) return undefined;
+      return { p: 'ta_ba', tA: s.tA };
+    }
+    if (s.p === 'b_no') {
+      if (usesSide(v, toA)) return undefined;
+      return { p: 'sk1' };
+    }
+    if (s.p === 'sk1') return v <= T_R2 ? { p: 'sk2' } : undefined;
+    if (s.p === 'sk2') return v <= T_R2 ? { p: 'ok' } : undefined;
+    if (s.p === 'ta_ab') {
+      if (s.tB === 'C') return isCompleteSegment(v) ? { p: 'tb_eq', need: T_0 } : undefined;
+      const next = advanceTurn(v, s.tB);
+      return next !== undefined ? { p: 'tb_eq', need: next } : undefined;
+    }
+    if (s.p === 'ta_ba') {
+      if (s.tA === 'C') return v === T_0 ? { p: 'tb_done' } : undefined;
+      return v !== T_OFF && v <= T_R2 ? { p: 'tb_ba', vtA: v, tA: s.tA } : undefined;
+    }
+    if (s.p === 'tb_eq') return v === s.need ? { p: 'ok' } : undefined;
+    if (s.p === 'tb_done') return isCompleteSegment(v) ? { p: 'ok' } : undefined;
+    if (s.p === 'tb_ba') return advanceTurn(v, s.tA) === s.vtA ? { p: 'ok' } : undefined;
+    return undefined;
+  },
+  accept: ({ p }) => p === 'ok',
+}, shape);
+
+const specCache = new Map();
+const getEdgeSpec = (toB, toA, cA, cB) => {
+  const key = `${toB}_${toA}_${cA ? 1 : 0}_${cB ? 1 : 0}`;
+  if (!specCache.has(key)) specCache.set(key, buildEdgeSpec(toB, toA, cA, cB));
+  return specCache.get(key);
+};
+
+const edgeTransitions = gridCells.flatMap(cell => {
+  const right = graph.step(cell, 0, 1);
+  const down = graph.step(cell, 1, 0);
+  return [
+    ...(right ? [new NFA(
+      getEdgeSpec(R, L, PATH_CIRCLES.has(cell), PATH_CIRCLES.has(right)),
+      'edge-h', cell, right, vt.at(cell), vt.at(right))] : []),
+    ...(down ? [new NFA(
+      getEdgeSpec(D, U, PATH_CIRCLES.has(cell), PATH_CIRCLES.has(down)),
+      'edge-v', cell, down, vt.at(cell), vt.at(down))] : []),
+  ];
+});
+
+// --- Single-path connectivity on the 15x15 expanded cell-and-edge layer VL.
+const VL_OFF = 1, VL_ON = 2;
+const expanded = cellGraph('15x15~2~Raw').makeOverlay('VL');
+const vlVar = expanded.toVar('path');
+const vlNode = (r, c) => vlVar.cell(r, c);
+const vlDomain = expanded.makeReplicate(new Given(vlNode(1, 1), VL_OFF, VL_ON));
+const vlCellKey = Pair.fnToKey((b, v) => (b !== OFF) === (v === VL_ON), shape);
+const vlRightKey = Pair.fnToKey((b, v) => usesSide(b, R) === (v === VL_ON), shape);
+const vlDownKey = Pair.fnToKey((b, v) => usesSide(b, D) === (v === VL_ON), shape);
+
+const vlLinks = gridCells.flatMap(cell => {
+  const { row, col } = parseCellId(cell);
+  return [
+    new Pair(vlCellKey, 'vl-cell', cell, vlNode(2 * row - 1, 2 * col - 1)),
+    ...(col < 8 ? [new Pair(vlRightKey, 'vl-h', cell, vlNode(2 * row - 1, 2 * col))] : []),
+    ...(row < 8 ? [new Pair(vlDownKey, 'vl-v', cell, vlNode(2 * row, 2 * col - 1))] : []),
+  ];
+});
+const vlCorners = Array.from({ length: 7 }, (_, r) =>
+  Array.from({ length: 7 }, (_, c) => new Given(vlNode(2 * r + 2, 2 * c + 2), VL_OFF))).flat();
 
 return [
-  boardShape,
-  pred.toVar('predecessor edge'),
-  acc.toVar('turns since last circle'),
-  posB.toVar('position mod 8'),
-  posC.toVar('position mod 9'),
-  ...domains,
-  ...cellRules,
-  ...pairRules,
-  ...seam,
-  colouring,
+  shape,
+  vt.toVar('turns'),
+  vlVar,
+  ...boardDomains,
+  vtDomain,
+  ...vtCirclePins,
+  ...vtOffPairs,
+  ...edgeTransitions,
+  vlDomain,
+  ...vlLinks,
+  ...vlCorners,
+  new ConnectedValues('VL', VL_ON),
 ];

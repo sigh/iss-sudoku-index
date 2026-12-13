@@ -1,43 +1,75 @@
-// Title: Hidden Clone
+// Title: Hidden Clone Sudoku
 // Author: Sam Cappleman-Lynes
 // Video: https://www.youtube.com/watch?v=8s7LPmQyWHA
 // Source: https://cracking-the-cryptic.web.app/sudoku/3Btgb7QLLp
 
-// Normal sudoku rules apply: each row, column and 3x3 box contains 1-9 once
-// each. The nine boxes are the ordinary ones, listed explicitly by the source.
-//
-// Omitted rule: the source carries no rules text of any kind (no metadata
-// object, no rules field), and the only feature besides the givens is eight
-// uniform light-grey (#CFCFCF) shaded cells forming two congruent four-cell
-// diagonal runs, R3C4/R4C5/R5C6/R6C7 and R4C3/R5C4/R6C5/R7C6. The video
-// description names the puzzle "Hidden Clone", which points at a clone
-// mechanic, but nothing drawn says whether the two runs clone each other under
-// the translation that maps one onto the other, under the 180-degree rotation
-// that also maps one onto the other (the two pair the cells up differently), or
-// whether the hidden clone is an undrawn copy to be found elsewhere in the
-// grid. With no legend, second colour or rules sentence to choose between
-// those, the shading is left unencoded.
+// Rules (from the video's on-screen rules panel):
+// - Normal 9x9 sudoku rules apply.
+// - The 8-cell shaded region must be cloned at least once somewhere else in
+//   the grid without rotation or reflection, with equal digits in
+//   corresponding cells.
+// - The clone may overlap partially with the shaded region, but not
+//   completely (non-zero translation).
+// - Digits may repeat in the shaded region.
 
-// Transcribed from the source's filled cells; the 14 givens form two
-// staircases, R1C6-R4C9 and R6C1-R9C4.
+const shape = new Shape('9x9');
+
+// 14 givens from the puzzle grid.
 const givens = [
-  new Given('R1C6', 1),
-  new Given('R1C7', 2),
-  new Given('R2C7', 3),
-  new Given('R2C8', 4),
-  new Given('R3C8', 5),
-  new Given('R3C9', 6),
-  new Given('R4C9', 7),
-  new Given('R6C1', 1),
-  new Given('R7C1', 7),
-  new Given('R7C2', 2),
-  new Given('R8C2', 4),
-  new Given('R8C3', 8),
-  new Given('R9C3', 6),
-  new Given('R9C4', 3),
+  ['R1C6', 1], ['R1C7', 2],
+  ['R2C7', 3], ['R2C8', 4],
+  ['R3C8', 5], ['R3C9', 6],
+  ['R4C9', 7],
+  ['R6C1', 1],
+  ['R7C1', 7], ['R7C2', 2],
+  ['R8C2', 4], ['R8C3', 8],
+  ['R9C3', 6], ['R9C4', 3],
+].map(([cell, digit]) => new Given(cell, digit));
+
+// 8 light-grey (#CFCFCF) shaded cells.
+const shadedCells = [
+  'R3C4', 'R4C5', 'R5C6', 'R6C7',
+  'R7C6', 'R6C5', 'R5C4', 'R4C3',
 ];
+const shadedCoords = shadedCells.map(parseCellId);
+
+const minRow = Math.min(...shadedCoords.map(c => c.row));
+const maxRow = Math.max(...shadedCoords.map(c => c.row));
+const minCol = Math.min(...shadedCoords.map(c => c.col));
+const maxCol = Math.max(...shadedCoords.map(c => c.col));
+
+const rowShifts = Array.from(
+  { length: (9 - maxRow) - (1 - minRow) + 1 },
+  (_, i) => (1 - minRow) + i,
+);
+const colShifts = Array.from(
+  { length: (9 - maxCol) - (1 - minCol) + 1 },
+  (_, i) => (1 - minCol) + i,
+);
+
+// Disjoin over all 24 in-bounds non-zero translations (dr, dc) != (0, 0).
+// Using Or without an auxiliary selector Var enforces "at least once" without
+// multiplying solutions if a grid has more than one valid clone placement.
+const hiddenClone = new Or(
+  rowShifts.flatMap(dr =>
+    colShifts
+      .filter(dc => dr !== 0 || dc !== 0)
+      .map(dc =>
+        new And(
+          shadedCoords.map(({ row, col }) =>
+            new SameValues(
+              2,
+              makeCellId(row, col),
+              makeCellId(row + dr, col + dc),
+            )
+          ),
+        )
+      )
+  ),
+);
 
 return [
-  new Shape('9x9'),
+  shape,
   ...givens,
+  hiddenClone,
 ];

@@ -6,40 +6,35 @@
 // Not a digit Sudoku: colour every cell of the 10x10 grid green or blue.
 //
 // Rules encoded here:
-//  - Within a region, cells that lie in the same row are all one colour.
-//  - In a region, when a row is blue every row below it in that region is blue
-//    too; a region may be entirely green or entirely blue.
-//  - The number outside the grid says how many cells of that row or column are
-//    blue: "3" exactly three, ">3" more than three, "<3" fewer than three.
-//  - Every row and every column contains at least one blue cell.
+//  - Within a region, cells located in the same row are either all blue or all
+//    green.
+//  - In a region, when a row is blue, all cells below that row in the same
+//    region must be blue as well; there can be fully green or fully blue
+//    regions.
+//  - Outside clues (<3, 3, >3) indicate how many cells are blue in that row or
+//    column.
+//  - "'Over 3' may not mean a multiple of 3": a >3 clue allows 4, 5, 7, 8, or
+//    10 blue cells (not 6 or 9).
+//  - All rows and columns must contain at least one blue cell: a <3 clue allows
+//    1 or 2 blue cells (while 3 and >3 already force >= 3).
 //
-// Omitted: the rules also say "'Over 3' may not mean a multiple of 3". Read as
-// a clarification ("over 3" does not necessarily denote a multiple of three) it
-// adds nothing; read as a prohibition it further forbids a ">3" lane from
-// holding 6 or 9 blue cells. Nothing in the rules text or the drawn art tells
-// the two readings apart, so the stronger one is not imposed and the encoding
-// keeps only what both readings agree on.
-//
-// Model: a Raw grid (no row/column/box rules of its own) with two values,
-// GREEN = 1 and BLUE = 2, so a cell's value is its colour.
+// Model: a Raw 10x10 grid with values GREEN = 0 and BLUE = 1, so a lane's sum
+// is its blue-cell count and non-decreasing order down a region encodes gravity.
 
-const GREEN = 1, BLUE = 2;
-const LANE = 10;  // cells in a row or a column
-const shape = new Shape('10x10', '1-2', 'Raw');
+const GREEN = 0, BLUE = 1;
+const shape = new Shape('10x10', '0-1', 'Raw');
 const graph = cellGraph(shape);
 const rows = graph.rows();
 const columns = graph.columns();
 
-// The drawn region partition, one array of [row, col] per region, transcribed
-// from the puzzle's region borders (1-indexed, row-major). Not a box layout:
-// 21 irregular regions covering all 100 cells.
+// The 21 drawn irregular regions, one array of [row, col] per region (1-indexed),
+// transcribed from the puzzle's region borders and covering all 100 cells.
 const regionRowCol = [
   [[1, 1], [1, 2], [1, 3], [2, 1], [3, 1], [4, 1]],
   [[1, 7], [1, 9], [2, 7], [2, 9], [3, 7], [3, 8], [3, 9], [4, 8], [5, 8]],
   [[2, 2], [2, 3], [2, 4], [3, 2], [4, 2], [5, 2], [5, 3], [5, 4]],
   [[4, 3], [4, 4], [4, 5], [4, 6], [4, 7], [5, 5], [6, 5], [7, 5], [8, 5]],
-  [[6, 2], [6, 3], [6, 4], [7, 4], [8, 3], [8, 4], [9, 4], [10, 2], [10, 3],
-   [10, 4]],
+  [[6, 2], [6, 3], [6, 4], [7, 4], [8, 3], [8, 4], [9, 4], [10, 2], [10, 3], [10, 4]],
   [[6, 6], [6, 7], [6, 8], [7, 6], [8, 6], [9, 6], [9, 7], [9, 8]],
   [[7, 1], [7, 2], [7, 3], [8, 2]],
   [[7, 7], [7, 8], [8, 7], [8, 8]],
@@ -60,7 +55,8 @@ const regionRowCol = [
 const regionCells = regionRowCol.map(
   cells => cells.map(([row, col]) => makeCellId(row, col)));
 
-// Each region's cells grouped by grid row.
+// Group each region's cells by grid row so non-adjacent cells in the same
+// region and row (e.g. R1C7 and R1C9 in region B) are unified together.
 const regionRowGroups = regionCells.map(cells => {
   const byRow = new Map();
   for (const cell of cells) {
@@ -76,10 +72,9 @@ const rowUniformity = regionRowGroups.flatMap(byRow =>
     .filter(cells => cells.length > 1)
     .map(cells => new SameValues(cells.length, ...cells)));
 
-// Blue never sits above green within a region. One representative cell per
-// occupied row (the row is uniform by the constraint above), chained in row
-// order under <=: GREEN = 1 < BLUE = 2, so non-decreasing down the region is
-// exactly "once a row is blue, everything below it in the region is blue".
+// Pair predicate a <= b on GREEN (0) < BLUE (1): chained across consecutive
+// occupied rows of each region (using one representative per uniform row), so
+// a blue row forces every lower row in that region to be blue as well.
 const notDecreasing = Pair.fnToKey((a, b) => a <= b, shape);
 const rowOrdering = regionRowGroups.flatMap(byRow => {
   const occupied = [...byRow.keys()].sort((a, b) => a - b);
@@ -92,36 +87,48 @@ const rowOrdering = regionRowGroups.flatMap(byRow => {
   return pairs;
 });
 
-// Margin clues, read off the printed text overlays by their position around
-// the grid: every lane carries one. Left of R1..R10, and above C1..C10.
-const rowClues =    ['3', '3', '3', '3', '>3', '3', '3', '3', '3', '>3'];
-const columnClues = ['<3', '<3', '<3', '3', '3', '>3', '>3', '>3', '3', '3'];
+// Counts BLUE (1) cells along a 10-cell lane for "<3" with at-least-one-blue.
+// State is the running blue count (0..2); a third blue cell rejects, and accept
+// requires 1 or 2 blue cells.
+const under3Spec = NFA.encodeSpec({
+  startState: 0,
+  transition: (count, v) => {
+    const next = count + (v === BLUE ? 1 : 0);
+    return next <= 2 ? next : undefined;
+  },
+  accept: count => count >= 1 && count <= 2,
+}, shape);
 
-// The clue counts blue cells in its lane. ISS counts occurrences of a value,
-// so "fewer than three blue" is stated as its complement over the 10-cell
-// lane: at least LANE - 2 green.
-const repeat = (value, n) => Array(n).fill(value).join('_');
-const blueCount = (clue, cells) => {
-  switch (clue) {
-    case '3': return new ContainExact(repeat(BLUE, 3), ...cells);
-    case '>3': return new ContainAtLeast(repeat(BLUE, 4), ...cells);
-    case '<3': return new ContainAtLeast(repeat(GREEN, LANE - 2), ...cells);
-  }
-  throw new Error(`unknown clue ${clue}`);
+// Counts BLUE (1) cells along a 10-cell lane for ">3" with "'Over 3' may not
+// mean a multiple of 3". State is the running blue count (0..10), and accept
+// requires count > 3 and count % 3 !== 0 (i.e. 4, 5, 7, 8, or 10).
+const over3Spec = NFA.encodeSpec({
+  startState: 0,
+  transition: (count, v) => {
+    const next = count + (v === BLUE ? 1 : 0);
+    return next <= 10 ? next : undefined;
+  },
+  accept: count => count > 3 && count % 3 !== 0,
+}, shape);
+
+// Outside blue-count clues, transcribed from the 20 margin text overlays.
+const colClues = ['<3', '<3', '<3', '3', '3', '>3', '>3', '>3', '3', '3'];
+const rowClues = ['3', '3', '3', '3', '>3', '3', '3', '3', '3', '>3'];
+
+const laneConstraint = (clue, cells) => {
+  if (clue === '3') return new Sum(3, ...cells);
+  if (clue === '<3') return new NFA(under3Spec, 'under-3-blue', cells);
+  return new NFA(over3Spec, 'over-3-non-mult-3-blue', cells);
 };
 
-const laneCounts = [
-  ...rows.map((cells, i) => blueCount(rowClues[i], cells)),
-  ...columns.map((cells, i) => blueCount(columnClues[i], cells)),
+const outsideClues = [
+  ...columns.map((cells, i) => laneConstraint(colClues[i], cells)),
+  ...rows.map((cells, i) => laneConstraint(rowClues[i], cells)),
 ];
-
-const bluePerLine = [...rows, ...columns]
-  .map(cells => new ContainAtLeast(`${BLUE}`, ...cells));
 
 return [
   shape,
   ...rowUniformity,
   ...rowOrdering,
-  ...laneCounts,
-  ...bluePerLine,
+  ...outsideClues,
 ];

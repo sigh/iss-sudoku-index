@@ -1,109 +1,169 @@
-// Title: unknown
+// Title: A new type of puzzle from the DASH Mystery Hunt
 // Author: Unknown
 // Video: https://www.youtube.com/watch?v=V2ne6scKCQg
 // Source: https://cracking-the-cryptic.web.app/sudoku/QDnJ2QhNm2
 
-// The board is a shading of a 10x10 grid divided by drawn borders into 19
-// regions. Rules encoded below:
-//   1. Each region contains exactly one stone: a non-empty, orthogonally
-//      connected mass of shaded cells lying inside that region.
-//   2. Stones of different regions may not share a side; they may touch at
-//      corners.
-//   3. A region carrying a printed number has exactly that many shaded cells.
-//   4. Half the cells of every column (5 of 10) are shaded.
-// Not encoded: "If dropped, stones will stack in the bottom half of the grid,
-// completely filling it. Stones will remain intact, keeping their shape, and
-// will not rotate." Stones fall straight down, so that rule forces each column
-// to hold exactly the 5 shaded cells needed to fill its half -- which rule 4
-// states on its own and which is encoded -- but the further condition, that the
-// 19 stone shapes actually stack without gaps or overlaps, is not.
+// Rules (Stostone on a 10x10 grid; 0 = unshaded, 1 = shaded):
+// 1. Each of the 19 thick-bordered regions contains one stone (a non-empty
+//    orthogonally connected set of shaded cells).
+// 2. Stones from different sectors (the 19 drawn regions) may not share
+//    orthogonal edges, though they may touch diagonally at corners.
+// 3. If a region contains a number, exactly that many cells in it are shaded.
+// 4. Exactly half the cells (5 of 10) in each column are shaded.
+// 5. Dropped straight down without rotating, stones remain intact and stack to
+//    completely fill the bottom half (rows 6-10).
+//
+// Encoding notes:
+// - The value range 0-15 carries 15 distinct stone labels (1..15) on a full
+//   10x10 overlay VC (0 = unshaded or size-1/2 region) so ConnectedValues
+//   enforces connectivity and exact size for all 15 regions of size >= 3.
+//   The 4 remaining regions have size 1 or 2, where every non-empty subset is
+//   already connected.
+// - Drop distances live in VD1..VD19 (one per region, values 0..5). Because
+//   every column has 5 shaded cells that keep their top-to-bottom order and
+//   fill rows 6-10, a shaded cell's rigid drop distance equals the count of
+//   unshaded cells below it in its column. A 17-state bottom-to-top NFA per
+//   column enforces both Rule 4 (exactly 5 unshaded cells) and Rule 5 (every
+//   shaded cell's region drop distance matches its unshaded-below count).
 
-// Values: 1 is an unshaded cell and every other value is a shaded cell carrying
-// a code that says which region's stone the cell belongs to. Codes 2..15 label
-// the 14 regions whose stone needs an explicit connectivity constraint; code 16
-// is shared by the 5 regions where no such constraint is needed (see below), so
-// no two of them ever need telling apart.
-const shape = new Shape('10x10', 16, 'Raw');
+const shape = new Shape('10x10', '0-15', 'Raw');
 const graph = cellGraph(shape);
+const stoneLayer = graph.makeOverlay('VC');
 
-const UNSHADED = 1;
-const SHARED_SHADED = 16;
-const SHADED_PER_COLUMN = 5;  // half of the 10 cells in a column
-
-// The 19 areas the drawn region borders enclose, each with the number printed
-// in its corner (null where none is printed), as [row, col] pairs.
-const REGIONS = [
-  { clue: 2, cells: [[1, 1], [1, 2], [1, 3], [2, 1], [2, 2], [2, 3], [3, 1], [4, 1]] },
-  { clue: 2, cells: [[1, 4], [1, 5], [2, 4]] },
-  { clue: 2, cells: [[1, 6], [2, 5], [2, 6]] },
-  { clue: null, cells: [[1, 7], [1, 8], [1, 9], [1, 10], [2, 7], [2, 8]] },
-  { clue: 4, cells: [[2, 9], [2, 10], [3, 9], [3, 10], [4, 9], [4, 10], [5, 9]] },
-  { clue: 3, cells: [[3, 2], [3, 3], [4, 3]] },
-  { clue: null, cells: [[3, 4], [4, 2], [4, 4], [5, 1], [5, 2], [5, 3], [5, 4], [6, 1], [6, 2], [6, 3], [6, 4], [6, 5], [7, 1], [7, 2], [7, 3], [7, 4]] },
-  { clue: 4, cells: [[3, 5], [4, 5], [4, 7], [5, 5], [5, 6], [5, 7]] },
-  { clue: null, cells: [[3, 6], [3, 7], [3, 8], [4, 6]] },
-  { clue: null, cells: [[4, 8], [5, 8]] },
-  { clue: null, cells: [[5, 10], [6, 10], [7, 10], [8, 10], [9, 9], [9, 10], [10, 9], [10, 10]] },
-  { clue: null, cells: [[6, 6], [6, 7], [6, 8], [7, 6], [7, 7], [7, 8], [8, 5], [8, 6], [8, 7], [8, 8], [8, 9]] },
-  { clue: null, cells: [[6, 9], [7, 9]] },
-  { clue: null, cells: [[7, 5]] },
-  { clue: 3, cells: [[8, 1], [8, 2], [9, 1], [9, 2]] },
-  { clue: null, cells: [[8, 3], [8, 4], [9, 3], [9, 4], [9, 5]] },
-  { clue: 2, cells: [[9, 6], [9, 7], [10, 4], [10, 5], [10, 6], [10, 7]] },
-  { clue: null, cells: [[9, 8], [10, 8]] },
-  { clue: 2, cells: [[10, 1], [10, 2], [10, 3]] },
+// Drawn thick-bordered region partition (15 listed regions A-O plus 4 enclosed
+// complement regions P-S bounded completely by their neighbours' borders).
+const layout = [
+  'AAANNLBBBB',
+  'AAANLLBBDD',
+  'ACCEFPPPDD',
+  'AECEFPFMDD',
+  'EEEEFFFMDJ',
+  'EEEEEHHHQJ',
+  'EEEERHHHQJ',
+  'GGSSHHHHHJ',
+  'GGSSSKKOJJ',
+  'IIIKKKKOJJ',
 ];
 
-// A region's stone is connected whatever it turns out to be -- so it needs no
-// connectivity constraint and no label of its own -- when the region holds at
-// most two cells, or when its clue shades the whole region (which is drawn
-// connected). Every other region takes the next code.
-const needsOwnCode = (region) =>
-  region.cells.length > 2 && region.clue !== region.cells.length;
+// Drawn corner numbers per region (Rule 3).
+const regionClues = {
+  A: 2,
+  C: 3,
+  D: 4,
+  F: 4,
+  G: 3,
+  I: 2,
+  K: 2,
+  L: 2,
+  N: 2,
+};
 
-let nextCode = UNSHADED + 1;
-const regions = REGIONS.map((region) => ({
-  clue: region.clue,
-  cells: region.cells.map(([row, col]) => makeCellId(row, col)),
-  code: needsOwnCode(region) ? nextCode++ : SHARED_SHADED,
-}));
+const regionKeys = [...'ABCDEFGHIJKLMNOPQRS'];
+const regionIndex = new Map(regionKeys.map((k, i) => [k, i]));
+const regionCells = new Map(regionKeys.map(k => [k, []]));
+const cellRegion = new Map();
 
-const regionOf = new Map();
-for (const region of regions) {
-  for (const cell of region.cells) regionOf.set(cell, region);
+for (let r = 1; r <= 10; r++) {
+  for (let c = 1; c <= 10; c++) {
+    const id = makeCellId(r, c);
+    const key = layout[r - 1][c - 1];
+    regionCells.get(key).push(id);
+    cellRegion.set(id, key);
+  }
 }
 
-// Every cell is either unshaded or shaded as part of its own region's stone.
-const shading = regions.flatMap(
-  (region) => region.cells.map(
-    (cell) => new Given(cell, UNSHADED, region.code)));
+const dropVar = new Var('D', 'dropDistance', regionKeys.length);
 
-// Rule 1. ConnectedValues asks for a single non-empty connected group of cells
-// holding the code, and only the region's own cells may hold it, so it says
-// exactly "this region's shaded cells are one stone". Where the code is shared
-// the same demand reduces to "at least one cell is shaded", except in the one
-// region whose clue already shades all of it.
-const stones = regions.flatMap((region) => {
-  if (region.code !== SHARED_SHADED) return [new ConnectedValues('', region.code)];
-  if (region.clue === region.cells.length) return [];
-  return [new ContainAtLeast(String(SHARED_SHADED), ...region.cells)];
+// Binary board values: 0 = unshaded, 1 = shaded.
+const boardDomain = graph.makeReplicate(new Given('R1C1', 0, 1));
+
+// Drop distances lie in 0..5 (at most 5 unshaded cells below any shaded cell).
+const dropDomains = dropVar.cells().map(v => new Given(v, 0, 1, 2, 3, 4, 5));
+
+// Rules 1 & 3: single connected stone per region, matching any corner clue.
+const largeRegions = regionKeys.filter(k => regionCells.get(k).length >= 3);
+const smallRegions = regionKeys.filter(k => regionCells.get(k).length < 3);
+
+// Tie each board cell in a size >= 3 region to its unique label on VC.
+const stoneTies = largeRegions.flatMap((k, idx) => {
+  const label = idx + 1;
+  const tieKey = Pair.fnToKey((b, vc) => (b === 1 ? vc === label : vc === 0), shape);
+  return regionCells.get(k).map(
+    cell => new Pair(tieKey, `stone${k}`, cell, stoneLayer.at(cell)));
 });
 
-// Rule 2: no two orthogonally adjacent cells in different regions are both
-// shaded, i.e. at least one of the pair is unshaded.
-const separated = graph.cells().flatMap(
-  (cell) => [graph.step(cell, 0, 1), graph.step(cell, 1, 0)]
-    .filter((other) => other && regionOf.get(other) !== regionOf.get(cell))
-    .map((other) => new ContainAtLeast(String(UNSHADED), cell, other)));
+const largeConnectivity = largeRegions.map((k, idx) => {
+  const label = idx + 1;
+  const clue = regionClues[k];
+  return clue
+    ? new ConnectedValues('VC', label, clue)
+    : new ConnectedValues('VC', label);
+});
 
-// Rule 3.
-const counts = regions.filter((region) => region.clue !== null).map(
-  (region) => new ContainExact(
-    Array(region.clue).fill(region.code).join('_'), ...region.cells));
+// Size-1 and size-2 regions: pin VC to 0 and require at least one shaded cell.
+const smallConnectivity = smallRegions.flatMap(k => {
+  const cells = regionCells.get(k);
+  const vcPins = cells.map(cell => new Given(stoneLayer.at(cell), 0));
+  const nonEmpty = cells.length === 1
+    ? new Given(cells[0], 1)
+    : new ContainAtLeast('1', ...cells);
+  return [...vcPins, nonEmpty];
+});
 
-// Rule 4, as the complementary count: 5 of each column's cells are unshaded.
-const columns = graph.columns().map(
-  (cells) => new ContainExact(
-    Array(SHADED_PER_COLUMN).fill(UNSHADED).join('_'), ...cells));
+// Rule 2: stones in different regions may not share an orthogonal edge.
+const noTouchKey = Pair.fnToKey((a, b) => !(a === 1 && b === 1), shape);
+const horizCrossEdges = graph.cells().filter(cell => {
+  const right = graph.step(cell, 0, 1);
+  return right && cellRegion.get(cell) !== cellRegion.get(right);
+});
+const vertCrossEdges = graph.cells().filter(cell => {
+  const down = graph.step(cell, 1, 0);
+  return down && cellRegion.get(cell) !== cellRegion.get(down);
+});
+const noTouch = [
+  graph.makeReplicate(new Pair(noTouchKey, 'noTouch', 'R1C1', 'R1C2'), horizCrossEdges),
+  graph.makeReplicate(new Pair(noTouchKey, 'noTouch', 'R1C1', 'R2C1'), vertCrossEdges),
+];
 
-return [shape, ...shading, ...stones, ...separated, ...counts, ...columns];
+// Rules 4 & 5: bottom-to-top column NFA scanning [cell, regionDropVar, ...].
+// States track { phase, unshaded }:
+// - 'cell': reads board cell (0 increments unshaded up to 5 -> 'skip';
+//   1 keeps unshaded -> 'check').
+// - 'skip': ignores an unshaded cell's region drop Var (any value 0..5).
+// - 'check': requires a shaded cell's region drop Var to equal unshaded.
+// Accepts iff all 10 cells are read with exactly 5 unshaded (and 5 shaded).
+const gravitySpec = NFA.encodeSpec({
+  startState: { phase: 'cell', unshaded: 0 },
+  transition: ({ phase, unshaded }, v) => {
+    if (phase === 'cell') {
+      if (v === 0) return unshaded < 5 ? { phase: 'skip', unshaded: unshaded + 1 } : undefined;
+      if (v === 1) return { phase: 'check', unshaded };
+      return undefined;
+    }
+    if (phase === 'skip') return v <= 5 ? { phase: 'cell', unshaded } : undefined;
+    if (phase === 'check') return v === unshaded ? { phase: 'cell', unshaded } : undefined;
+    return undefined;
+  },
+  accept: ({ phase, unshaded }) => phase === 'cell' && unshaded === 5,
+}, shape);
+
+const columnGravity = graph.columns().map((col, idx) => {
+  const seq = [...col].reverse().flatMap(cell => {
+    const regIdx = regionIndex.get(cellRegion.get(cell));
+    return [cell, dropVar.cell(regIdx + 1)];
+  });
+  return new NFA(gravitySpec, `gravityC${idx + 1}`, seq);
+});
+
+return [
+  shape,
+  stoneLayer.toVar('regionStone'),
+  dropVar,
+  boardDomain,
+  ...dropDomains,
+  ...stoneTies,
+  ...largeConnectivity,
+  ...smallConnectivity,
+  ...noTouch,
+  ...columnGravity,
+];

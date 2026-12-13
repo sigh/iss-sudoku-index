@@ -3,322 +3,535 @@
 // Video: https://www.youtube.com/watch?v=qIocZZR72Xw
 // Source: https://app.crackingthecryptic.com/sudoku/jMQR24JRBN
 
-// Rules: an 8x8 sudoku (digits 1-8 once in every row, column and 2x4 box)
-// drawn over a chess game. The 32 pieces are shown on their starting squares;
-// the game has continued by standard chess rules with no capture and no
-// castling, and every piece has moved at most once. Each piece carries a
-// digit, which must be the digit in the square the piece stands on now. The
-// grid is the board seen from White's side: R8 is White's back rank, R1
-// Black's, C1..C8 are files a..h.
+// Rules encoded:
+// - 8x8 Sudoku with 2x4 boxes, digits 1-8, and givens R5C4=2, R5C5=1.
+// - All 32 standard chess pieces start in their standard initial squares
+//   (Black on R1-R2, White on R7-R8), each carrying a printed digit 1-8.
+// - Each piece moves 0 or 1 times by standard non-capturing, non-castling
+//   chess moves; no two pieces share a final square; each piece's printed
+//   digit appears in its final Sudoku cell.
+// - Move-history acyclicity and path clearance: a moved piece can only land
+//   on or pass through squares whose original occupant moved earlier, and
+//   can only land on a square after every piece passing through it has moved.
+//   Encoded via a canonical longest-chain depth code per piece (1 = unmoved,
+//   2..16 = 1 + max predecessor depth, supporting chains up to length 15)
+//   and per-square max-passer-depth overlays.
+// - Turn-count balance and final-position check legality: at least one White
+//   move has been made; nW - nB is 0 (White to move, Black King not in check)
+//   or 1 (Black to move, White King not in check).
 //
-// Encoding. A piece is either on its start square or on the one square it
-// moved to, so the history is one destination per piece plus an order in
-// which the moves were made. A square is vacated only by its original
-// occupant leaving and filled only by the one piece that lands on it, so a
-// move is legal exactly when every square on its path was vacated earlier
-// and is filled (if at all) later. Those "must move first" relations must
-// admit an order, i.e. be acyclic, which the depth codes below witness.
-// Per piece: VD = index into its list of single moves (pinned to 1 while the
-// piece is unmoved); VC = depth code, 1 = unmoved, 2 = moved with nothing
-// forced to move before it, d+1 = moved after a piece of code d that had to
-// move first (the longest chain of forced predecessors, so a position has
-// exactly one code assignment). Per square: VA = code of the piece that
-// landed there (1 = nobody), VP = highest code among the pieces that slid
-// through it (1 = nobody). VS = side to move (1 White, 2 Black), fixed by
-// the move counts.
-//
-// Omitted: strict alternation of the colours is kept only as its count
-// consequence (White moved as often as Black or once more, and at least
-// once); of the check rules only "the side that just moved is not in check
-// in the current position" is kept, not that no earlier position broke
-// them; and nothing says the game is not already over (checkmate or
-// stalemate on the board).
-//
-// Depth codes stop at the 16-value range, so a position needing a chain of
-// more than 15 forced predecessors cannot be represented.
+// Omitted sequence-level rules (not statically expressible without
+// non-canonical move-order witnesses):
+// - Strict turn-by-turn White/Black alternation along the move DAG beyond
+//   the aggregate move-count balance nW - nB in {0, 1}.
+// - Intermediate-turn check legality (neither king left in check after any
+//   intermediate move, and forced responses to intermediate checks).
+// - Game-not-over condition ("in the middle of a game": final position is
+//   neither checkmate nor stalemate).
 
 const shape = new Shape('8x8', 16);
 const graph = cellGraph(shape);
-const MAX_CODE = 16;
-const CODES = Array.from({ length: MAX_CODE }, (_, i) => i + 1);
-const MOVED_CODES = CODES.slice(1);
+const range = (n) => Array.from({ length: n }, (_, i) => i + 1);
 
-// Pieces: start cell, side, type, carried digit -- from the 32 piece glyphs
-// (white on R7-R8, black on R1-R2) and the numeral drawn in the top-left
-// corner of each glyph's cell.
+// Initial 32 chess pieces and their carried digits from the drawn overlays
+// (rows R1-R2 = Black ranks 8-7; rows R7-R8 = White ranks 2-1).
 const PIECES = [
-  ['R8C1', 'w', 'R', 6], ['R8C2', 'w', 'N', 8], ['R8C3', 'w', 'B', 5],
-  ['R8C4', 'w', 'Q', 3], ['R8C5', 'w', 'K', 3], ['R8C6', 'w', 'B', 4],
-  ['R8C7', 'w', 'N', 8], ['R8C8', 'w', 'R', 6],
-  ['R7C1', 'w', 'P', 5], ['R7C2', 'w', 'P', 8], ['R7C3', 'w', 'P', 7],
-  ['R7C4', 'w', 'P', 5], ['R7C5', 'w', 'P', 2], ['R7C6', 'w', 'P', 5],
-  ['R7C7', 'w', 'P', 7], ['R7C8', 'w', 'P', 7],
-  ['R1C1', 'b', 'R', 5], ['R1C2', 'b', 'N', 5], ['R1C3', 'b', 'B', 6],
-  ['R1C4', 'b', 'Q', 3], ['R1C5', 'b', 'K', 3], ['R1C6', 'b', 'B', 7],
-  ['R1C7', 'b', 'N', 1], ['R1C8', 'b', 'R', 3],
-  ['R2C1', 'b', 'P', 1], ['R2C2', 'b', 'P', 4], ['R2C3', 'b', 'P', 6],
-  ['R2C4', 'b', 'P', 3], ['R2C5', 'b', 'P', 7], ['R2C6', 'b', 'P', 6],
-  ['R2C7', 'b', 'P', 1], ['R2C8', 'b', 'P', 5],
-].map(([start, side, type, digit]) => ({ start, side, type, digit }));
-
-const DIAGONALS = [[1, 1], [1, -1], [-1, 1], [-1, -1]];
-const RANK_DIRS = [[0, 1], [0, -1]];
-const FILE_DIRS = [[1, 0], [-1, 0]];
-const KNIGHT_JUMPS = [[1, 2], [2, 1], [-1, 2], [-2, 1], [1, -2], [2, -1], [-1, -2], [-2, -1]];
-const forwardOf = side => (side === 'w' ? -1 : 1);
-
-// Sliding moves along the given directions: each square of a ray, with the
-// squares before it on the ray as the path that must be empty.
-function slides(start, dirs, limit = Infinity) {
-  return dirs.flatMap(([dR, dC]) => {
-    const ray = graph.ray(start, dR, dC).slice(1, 1 + limit);
-    return ray.map((dest, i) => ({ dest, path: ray.slice(0, i + 1) }));
-  });
-}
-
-// Every single move a piece could make on an otherwise empty board, as
-// {dest, path}, where path is the squares (ending in dest) that must be empty
-// when the move is made. Pawns move straight (no captures): one square, or
-// two from the start rank through the square between. The queen's own file
-// is cut at two squares: the pawn in front of her is the only piece that can
-// vacate the square she starts behind, and it lands on one of the next two
-// squares of that file, so every longer file move is blocked; the cut keeps
-// her at 16 moves, the most an index cell can hold.
-function moves({ start, side, type }) {
-  const forward = forwardOf(side);
-  switch (type) {
-    case 'P': {
-      const one = graph.step(start, forward, 0);
-      const two = graph.step(start, 2 * forward, 0);
-      return [{ dest: one, path: [one] }, { dest: two, path: [one, two] }];
-    }
-    case 'N':
-      return KNIGHT_JUMPS.map(([dR, dC]) => graph.step(start, dR, dC))
-        .filter(dest => dest !== null).map(dest => ({ dest, path: [dest] }));
-    case 'K':
-      return graph.kingNeighbours(start).map(dest => ({ dest, path: [dest] }));
-    case 'B':
-      return slides(start, DIAGONALS);
-    case 'R':
-      return slides(start, [...RANK_DIRS, ...FILE_DIRS]);
-    case 'Q':
-      return [...slides(start, [...DIAGONALS, ...RANK_DIRS]), ...slides(start, [[forward, 0]], 2)];
-  }
-}
-
-for (const piece of PIECES) piece.moves = moves(piece);
-
-const occupantOf = new Map(PIECES.map(p => [p.start, p]));
-const startCells = PIECES.map(p => p.start);
-const dest = graph.makeOverlay('VD', startCells);
-const code = graph.makeOverlay('VC', startCells);
-
-// Squares some piece can land on, and squares some piece can slide through
-// on the way to a square another piece can land on.
-const landable = [...new Set(PIECES.flatMap(p => p.moves.map(m => m.dest)))];
-const passable = [...new Set(PIECES.flatMap(
-  p => p.moves.flatMap(m => m.path.slice(0, -1))))]
-  .filter(sq => landable.includes(sq));
-const arrival = graph.makeOverlay('VA', landable);
-const pass = graph.makeOverlay('VP', passable);
-const SIDE_CELL = 'VS';
-
-// Pair keys (first cell, second cell).
-const movedBeforeKey = Pair.fnToKey((o, r) => o >= 2 && o < r, shape);
-const landsAfterKey = Pair.fnToKey((a, r) => a === 1 || a > r, shape);
-const landsHereKey = Pair.fnToKey((a, r) => a === r, shape);
-
-// The mover's code is one more than the largest code among the pieces that
-// had to move first: the original occupants of its path squares and, via VP,
-// the pieces that slid through its destination. Reads the mover's code r,
-// then each of those; a read of 1 (unmoved / nobody) contributes nothing,
-// and the Pair above already rejects an unmoved path occupant.
-const depthSpec = NFA.encodeSpec({
-  startState: { r: 0, found: false },
-  transition: ({ r, found }, v) => {
-    if (r === 0) return { r: v, found: false };
-    if (v >= r) return undefined;
-    return { r, found: found || v === r - 1 };
-  },
-  accept: ({ r, found }) => r >= 2 && (found || r === 2),
-}, shape);
-
-// One branch per candidate square: it pins the index, the digit in that
-// square, and the legality of the move relative to the other pieces.
-function pieceBranches(piece) {
-  const d = dest.at(piece.start);
-  const c = code.at(piece.start);
-  const unmoved = new And([new Given(d, 1), new Given(c, 1), new Given(piece.start, piece.digit)]);
-  const moved = piece.moves.map(({ dest: sq, path }, i) => {
-    const occupants = path.map(q => occupantOf.get(q)).filter(o => o !== undefined);
-    const through = path.slice(0, -1);
-    const depthReads = [
-      ...occupants.map(o => code.at(o.start)),
-      ...(pass.at(sq) ? [pass.at(sq)] : []),
-    ];
-    return new And([
-      new Given(d, i + 1),
-      new Given(sq, piece.digit),
-      ...occupants.map(o => new Pair(movedBeforeKey, 'vacated-first', code.at(o.start), c)),
-      ...through.filter(q => arrival.at(q) !== null)
-        .map(q => new Pair(landsAfterKey, 'filled-later', arrival.at(q), c)),
-      new Pair(landsHereKey, 'arrives', arrival.at(sq), c),
-      depthReads.length === 0
-        ? new Given(c, 2)
-        : new NFA(depthSpec, 'depth', c, ...depthReads),
-    ]);
-  });
-  return [unmoved, ...moved];
-}
-
-// A piece's (index, code) pair says it is on move `index` when its code is
-// 2 or more; an unmoved piece has code 1 and its index pinned to 1.
-
-// VA for a square: reads its own value, then (index, code) of every piece
-// that could land there. Exactly one of them lands there when the value is
-// a code, none when it is 1, and the landing piece's code is the value.
-function arrivalConstraint(sq) {
-  const landers = PIECES.map(p => ({ p, index: p.moves.findIndex(m => m.dest === sq) + 1 }))
-    .filter(({ index }) => index >= 1);
-  const wanted = landers.map(l => l.index);
-  const spec = NFA.encodeSpec({
-    startState: { a: 0, k: 0, pend: null, cnt: 0 },
-    transition: ({ a, k, pend, cnt }, v) => {
-      if (a === 0) return { a: v, k: 0, pend: null, cnt: 0 };
-      if (pend === null) return k < wanted.length ? { a, k, pend: v === wanted[k], cnt } : undefined;
-      if (!pend || v === 1) return { a, k: k + 1, pend: null, cnt };
-      if (cnt === 1 || v !== a) return undefined;
-      return { a, k: k + 1, pend: null, cnt: 1 };
-    },
-    accept: ({ a, pend, cnt }) => pend === null && (a === 1) === (cnt === 0),
-    maxDepth: 1 + 2 * landers.length,
-  }, shape);
-  return new NFA(spec, 'landing', arrival.at(sq),
-    ...landers.flatMap(({ p }) => [dest.at(p.start), code.at(p.start)]));
-}
-
-// VP for a square: reads its own value, then (index, code) of every piece
-// whose path could pass through it. The value is the largest code among the
-// pieces that do pass through, or 1 when none does.
-function passConstraint(sq) {
-  const passers = PIECES.map(p => ({
-    p,
-    indices: new Set(p.moves.flatMap((m, i) => m.path.slice(0, -1).includes(sq) ? [i + 1] : [])),
-  })).filter(({ indices }) => indices.size > 0);
-  const wanted = passers.map(x => [...x.indices]);
-  const spec = NFA.encodeSpec({
-    startState: { m: 0, k: 0, pend: null, found: false },
-    transition: ({ m, k, pend, found }, v) => {
-      if (m === 0) return { m: v, k: 0, pend: null, found: false };
-      if (pend === null) return k < wanted.length ? { m, k, pend: wanted[k].includes(v), found } : undefined;
-      if (!pend || v === 1) return { m, k: k + 1, pend: null, found };
-      if (v > m) return undefined;
-      return { m, k: k + 1, pend: null, found: found || v === m };
-    },
-    accept: ({ m, pend, found }) => pend === null && (m === 1 || found),
-    maxDepth: 1 + 2 * passers.length,
-  }, shape);
-  return new NFA(spec, 'passing', pass.at(sq),
-    ...passers.flatMap(({ p }) => [dest.at(p.start), code.at(p.start)]));
-}
-
-// Move counts, read over the 16 White then the 16 Black codes (a code of 2
-// or more is a moved piece) and then VS: White moved at least once, and as
-// often as Black (White to move, VS = 1) or once more (Black to move,
-// VS = 2).
-const NUM_WHITE = PIECES.filter(p => p.side === 'w').length;
-const countSpec = NFA.encodeSpec({
-  startState: { i: 0, diff: 0, any: false },
-  transition: ({ i, diff, any }, v) => {
-    if (i === PIECES.length) {
-      return any && ((diff === 0 && v === 1) || (diff === 1 && v === 2))
-        ? { i: i + 1, diff, any } : undefined;
-    }
-    const moved = v >= 2 ? 1 : 0;
-    if (i < NUM_WHITE) return { i: i + 1, diff: diff + moved, any: any || moved === 1 };
-    if (diff - moved < 0) return undefined;
-    return { i: i + 1, diff: diff - moved, any };
-  },
-  accept: ({ i }) => i === PIECES.length + 1,
-  maxDepth: PIECES.length + 1,
-}, shape);
-
-// Check shadow. Where a piece may stand: its start square while unmoved,
-// else the destination of move `index`.
-const stands = piece => [
-  { at: piece.start, index: 0 },
-  ...piece.moves.map((m, i) => ({ at: m.dest, index: i + 1 })),
+  { row: 1, col: 1, type: 'r', color: 'B', digit: 5 },
+  { row: 1, col: 2, type: 'n', color: 'B', digit: 5 },
+  { row: 1, col: 3, type: 'b', color: 'B', digit: 6 },
+  { row: 1, col: 4, type: 'q', color: 'B', digit: 3 },
+  { row: 1, col: 5, type: 'k', color: 'B', digit: 3 },
+  { row: 1, col: 6, type: 'b', color: 'B', digit: 7 },
+  { row: 1, col: 7, type: 'n', color: 'B', digit: 1 },
+  { row: 1, col: 8, type: 'r', color: 'B', digit: 3 },
+  { row: 2, col: 1, type: 'p', color: 'B', digit: 1 },
+  { row: 2, col: 2, type: 'p', color: 'B', digit: 4 },
+  { row: 2, col: 3, type: 'p', color: 'B', digit: 6 },
+  { row: 2, col: 4, type: 'p', color: 'B', digit: 3 },
+  { row: 2, col: 5, type: 'p', color: 'B', digit: 7 },
+  { row: 2, col: 6, type: 'p', color: 'B', digit: 6 },
+  { row: 2, col: 7, type: 'p', color: 'B', digit: 1 },
+  { row: 2, col: 8, type: 'p', color: 'B', digit: 5 },
+  { row: 7, col: 1, type: 'P', color: 'W', digit: 5 },
+  { row: 7, col: 2, type: 'P', color: 'W', digit: 8 },
+  { row: 7, col: 3, type: 'P', color: 'W', digit: 7 },
+  { row: 7, col: 4, type: 'P', color: 'W', digit: 5 },
+  { row: 7, col: 5, type: 'P', color: 'W', digit: 2 },
+  { row: 7, col: 6, type: 'P', color: 'W', digit: 5 },
+  { row: 7, col: 7, type: 'P', color: 'W', digit: 7 },
+  { row: 7, col: 8, type: 'P', color: 'W', digit: 7 },
+  { row: 8, col: 1, type: 'R', color: 'W', digit: 6 },
+  { row: 8, col: 2, type: 'N', color: 'W', digit: 8 },
+  { row: 8, col: 3, type: 'B', color: 'W', digit: 5 },
+  { row: 8, col: 4, type: 'Q', color: 'W', digit: 3 },
+  { row: 8, col: 5, type: 'K', color: 'W', digit: 3 },
+  { row: 8, col: 6, type: 'B', color: 'W', digit: 4 },
+  { row: 8, col: 7, type: 'N', color: 'W', digit: 8 },
+  { row: 8, col: 8, type: 'R', color: 'W', digit: 6 },
 ];
-// Givens that hold when the piece is NOT at that stand.
-function notAt(piece, { index }) {
-  const d = dest.at(piece.start);
-  const c = code.at(piece.start);
-  if (index === 0) return [new Given(c, ...MOVED_CODES)];
-  const others = piece.moves.map((_, i) => i + 1).filter(i => i !== index);
-  return [new Given(c, 1), ...(others.length ? [new Given(d, ...others)] : [])];
-}
-// Givens that hold when the square is NOT empty; none when nothing can ever
-// stand there.
-function notEmpty(sq) {
-  return [
-    ...(arrival.at(sq) ? [new Given(arrival.at(sq), ...MOVED_CODES)] : []),
-    ...(occupantOf.has(sq) ? [new Given(code.at(sq), 1)] : []),
-  ];
-}
-// The squares strictly between `from` and `to` when a piece of this type and
-// side standing on `from` attacks `to`, or null when it does not.
-function attackPath(type, side, from, to) {
-  const a = parseCellId(from);
-  const b = parseCellId(to);
-  const dR = b.row - a.row;
-  const dC = b.col - a.col;
-  const diagonal = Math.abs(dR) === Math.abs(dC) && dR !== 0;
-  const straight = (dR === 0) !== (dC === 0);
-  const between = () => graph.ray(from, Math.sign(dR), Math.sign(dC)).slice(1, Math.max(Math.abs(dR), Math.abs(dC)));
-  switch (type) {
-    case 'P': return dR === forwardOf(side) && Math.abs(dC) === 1 ? [] : null;
-    case 'N': return Math.abs(dR) * Math.abs(dC) === 2 ? [] : null;
-    case 'K': return Math.max(Math.abs(dR), Math.abs(dC)) === 1 ? [] : null;
-    case 'B': return diagonal ? between() : null;
-    case 'R': return straight ? between() : null;
-    case 'Q': return diagonal || straight ? between() : null;
+
+const ORTHO_DIRS = [[-1, 0], [1, 0], [0, -1], [0, 1]];
+const DIAG_DIRS = [[-1, -1], [-1, 1], [1, -1], [1, 1]];
+const KNIGHT_JUMPS = [
+  [-2, -1], [-2, 1], [-1, -2], [-1, 2],
+  [1, -2], [1, 2], [2, -1], [2, 1],
+];
+
+const generateMoves = (piece) => {
+  const startCell = makeCellId(piece.row, piece.col);
+  const moves = [{ dest: startCell, mid: [] }];
+  const t = piece.type.toUpperCase();
+  if (piece.type === 'P' || piece.type === 'p') {
+    const dir = piece.type === 'P' ? -1 : 1;
+    const step1 = graph.step(startCell, dir, 0);
+    const step2 = graph.step(step1, dir, 0);
+    moves.push({ dest: step1, mid: [] });
+    moves.push({ dest: step2, mid: [step1] });
+  } else if (t === 'N') {
+    for (const [dr, dc] of KNIGHT_JUMPS) {
+      const dest = graph.step(startCell, dr, dc);
+      if (dest) moves.push({ dest, mid: [] });
+    }
+  } else if (t === 'K') {
+    for (const dest of graph.kingNeighbours(startCell)) {
+      moves.push({ dest, mid: [] });
+    }
+  } else {
+    const dirs = [
+      ...(t === 'R' || t === 'Q' ? ORTHO_DIRS : []),
+      ...(t === 'B' || t === 'Q' ? DIAG_DIRS : []),
+    ];
+    for (const [dr, dc] of dirs) {
+      const ray = graph.ray(startCell, dr, dc).slice(1);
+      ray.forEach((dest, i) => {
+        moves.push({ dest, mid: ray.slice(0, i) });
+      });
+    }
   }
+  return moves;
+};
+
+// Enrich pieces with start cell, candidate moves, and Var slot indices.
+let nonQueenCount = 0;
+let queenCount = 0;
+const pieces = PIECES.map((p, idx) => {
+  const isQueen = p.type.toUpperCase() === 'Q';
+  const slot = isQueen ? queenCount++ : nonQueenCount++;
+  return {
+    ...p,
+    id: idx,
+    startCell: makeCellId(p.row, p.col),
+    isQueen,
+    slot,
+    moves: generateMoves(p),
+  };
+});
+
+// Auxiliary Vars:
+// - VP (30): non-queen piece destination index (1 = unmoved, 2..k = moves).
+// - VQ (2x2): two queens' destination indices split base-11 into (hi in 1..2,
+//   lo in 1..11) to stay within the 16-value limit for their 22 destinations
+//   (moveIdx = (hi - 1) * 11 + lo; (1, 1) = unmoved).
+// - VL (8x8): per-square final lander code (1 = empty, 2..k+1 = piece index
+//   in landersByCell[cell]).
+// - VD (32): canonical precedence-DAG depth per piece (1 = unmoved, 2..16 =
+//   1 + max predecessor depth).
+// - VX (8x8): per-square max VD among pieces passing strictly through the
+//   square (1 if none pass).
+// - VM (32): per-piece moved flag (1 = unmoved, 2 = moved) for move-count sum.
+// - VT (1): side-to-move / balance indicator (1: nW = nB, White to move;
+//   2: nW = nB + 1, Black to move).
+const vpVar = new Var('P', 'non-queen piece move index', nonQueenCount);
+const vqVar = new Var('Q', 'queen split move index', '2x2');
+const vl = graph.makeOverlay('VL');
+const vdVar = new Var('D', 'canonical precedence depth', pieces.length);
+const vx = graph.makeOverlay('VX');
+const vmVar = new Var('M', 'piece moved flag', pieces.length);
+const vtVar = new Var('T', 'turn indicator', 1);
+
+const vpCell = (p) => vpVar.cell(p.slot + 1);
+const vqHi = (p) => vqVar.cell(p.slot + 1, 1);
+const vqLo = (p) => vqVar.cell(p.slot + 1, 2);
+const vdCell = (p) => vdVar.cell(p.id + 1);
+const vmCell = (p) => vmVar.cell(p.id + 1);
+const queenSplit = (moveIdx) => [
+  Math.floor((moveIdx - 1) / 11) + 1,
+  ((moveIdx - 1) % 11) + 1,
+];
+
+// Index original occupants, possible landers, and possible passers per square.
+const origByCell = new Map(pieces.map((p) => [p.startCell, p]));
+const landersByCell = new Map(graph.cells().map((c) => [c, []]));
+const passerMovesByCell = new Map(graph.cells().map((c) => [c, new Map()]));
+
+for (const p of pieces) {
+  p.moves.forEach((mv, mIdx) => {
+    landersByCell.get(mv.dest).push(p);
+    for (const midCell of mv.mid) {
+      const pMap = passerMovesByCell.get(midCell);
+      if (!pMap.has(p.id)) pMap.set(p.id, new Set());
+      pMap.get(p.id).add(mIdx + 1);
+    }
+  });
 }
-// One constraint per (attacker stand, king stand) with an attack geometry:
-// not all of "that side just moved, attacker there, king there, line clear".
-function checkConstraints(kingSide) {
-  const king = PIECES.find(p => p.side === kingSide && p.type === 'K');
-  const sideToMove = kingSide === 'w' ? 1 : 2;
-  return PIECES.filter(p => p.side !== kingSide).flatMap(attacker =>
-    stands(attacker).flatMap(from => stands(king).flatMap(to => {
-      const between = attackPath(attacker.type, attacker.side, from.at, to.at);
-      if (between === null) return [];
-      return [new Or([
-        new Given(SIDE_CELL, sideToMove),
-        ...notAt(attacker, from),
-        ...notAt(king, to),
-        ...between.flatMap(notEmpty),
-      ])];
-    })));
-}
+
+const landerCode = (cell, pieceId) =>
+  landersByCell.get(cell).findIndex((p) => p.id === pieceId) + 2;
+
+// 1. Board domains and givens (from the two given digits in the grid).
+const boardDigits = graph.makeReplicate(new Given('R1C1', ...range(8)));
+const givens = [
+  new Given('R5C4', 2),
+  new Given('R5C5', 1),
+];
+
+// 2. Auxiliary Var domains.
+const pieceDomains = [
+  ...pieces
+    .filter((p) => !p.isQueen)
+    .map((p) => new Given(vpCell(p), ...range(p.moves.length))),
+  ...pieces
+    .filter((p) => p.isQueen)
+    .flatMap((p) => [
+      new Given(vqHi(p), 1, 2),
+      new Given(vqLo(p), ...range(11)),
+    ]),
+];
+const vlDomains = graph.cells().map(
+  (cell) => new Given(vl.at(cell), ...range(landersByCell.get(cell).length + 1)),
+);
+const vxNoPasserDomains = graph
+  .cells()
+  .filter((cell) => passerMovesByCell.get(cell).size === 0)
+  .map((cell) => new Given(vx.at(cell), 1));
+const vmLocator = cellGraph('4x8').makeOverlay('VM');
+const vmDomains = vmLocator.makeReplicate(new Given(vmVar.cell(1), 1, 2));
+const vtDomain = new Given('VT', 1, 2);
+
+// 3. Piece destination <-> per-square lander code bijection.
+// Non-queen: Pair enforcing (vp === moveIdx) iff (VL[dest] === code).
+// Queen: 3-cell NFA over [qHi, qLo, VL[dest]] enforcing
+// (qHi === hi && qLo === lo) iff (VL[dest] === code).
+const linkPairCache = new Map();
+const getLinkKey = (moveIdx, code) => {
+  const tag = `${moveIdx}:${code}`;
+  if (!linkPairCache.has(tag)) {
+    linkPairCache.set(
+      tag,
+      Pair.fnToKey((pVal, vlVal) => (pVal === moveIdx) === (vlVal === code), shape),
+    );
+  }
+  return linkPairCache.get(tag);
+};
+
+// States: 'hi' reads qHi, 'loMatch'/'loSkip' read qLo, 'needCode'/'forbidCode'
+// check VL[dest] against code, 'done' accepts.
+const queenLinkSpec = (hi, lo, code) => NFA.encodeSpec({
+  startState: { phase: 'hi' },
+  transition: ({ phase }, v) => {
+    if (phase === 'hi') return { phase: v === hi ? 'loMatch' : 'loSkip' };
+    if (phase === 'loMatch') return { phase: v === lo ? 'needCode' : 'forbidCode' };
+    if (phase === 'loSkip') return { phase: 'forbidCode' };
+    if (phase === 'needCode') return v === code ? { phase: 'done' } : undefined;
+    if (phase === 'forbidCode') return v !== code ? { phase: 'done' } : undefined;
+    return undefined;
+  },
+  accept: ({ phase }) => phase === 'done',
+}, shape);
+
+const landerLinks = pieces.flatMap((p) =>
+  p.moves.map((mv, mIdx) => {
+    const moveIdx = mIdx + 1;
+    const code = landerCode(mv.dest, p.id);
+    if (!p.isQueen) {
+      return new Pair(
+        getLinkKey(moveIdx, code),
+        'piece-lander',
+        vpCell(p),
+        vl.at(mv.dest),
+      );
+    }
+    const [hi, lo] = queenSplit(moveIdx);
+    return new NFA(
+      queenLinkSpec(hi, lo, code),
+      'queen-lander',
+      [vqHi(p), vqLo(p), vl.at(mv.dest)],
+    );
+  }),
+);
+
+// 4. Sudoku digit link: if VL[cell] = code >= 2, board cell holds that piece's digit.
+const digitLinks = graph.cells().map((cell) => {
+  const landers = landersByCell.get(cell);
+  const key = Pair.fnToKey(
+    (vlVal, d) => vlVal === 1 || (vlVal - 2 < landers.length && d === landers[vlVal - 2].digit),
+    shape,
+  );
+  return new Pair(key, 'piece-digit', vl.at(cell), cell);
+});
+
+// 5. Per-square max passer depth VX[cell] = max(1, max_{R passes cell} VD[R]).
+// NFA scans each possible passer's destination Var(s) and VD, maintaining the
+// running max depth mx among pieces whose move actually passes through cell,
+// then checks final symbol VX[cell] === mx.
+const passerMaxSpec = (passerInfos) => NFA.encodeSpec({
+  startState: { phase: 'step', idx: 0, mx: 1, arg: 0 },
+  transition: ({ phase, idx, mx, arg }, v) => {
+    if (phase === 'step') {
+      if (idx === passerInfos.length) {
+        return v === mx ? { phase: 'done', idx, mx, arg: 0 } : undefined;
+      }
+      const info = passerInfos[idx];
+      if (!info.isQueen) {
+        return { phase: 'vd', idx, mx, arg: info.passSet.has(v) ? 1 : 0 };
+      }
+      if (v !== 1 && v !== 2) return undefined;
+      return { phase: 'qlo', idx, mx, arg: v };
+    }
+    if (phase === 'qlo') {
+      if (v > 11) return undefined;
+      const moveIdx = (arg - 1) * 11 + v;
+      return {
+        phase: 'vd',
+        idx,
+        mx,
+        arg: passerInfos[idx].passSet.has(moveIdx) ? 1 : 0,
+      };
+    }
+    if (phase === 'vd') {
+      if (arg === 1) {
+        if (v < 2) return undefined;
+        return { phase: 'step', idx: idx + 1, mx: Math.max(mx, v), arg: 0 };
+      }
+      return { phase: 'step', idx: idx + 1, mx, arg: 0 };
+    }
+    return undefined;
+  },
+  accept: ({ phase }) => phase === 'done',
+}, shape);
+
+const passerDepthConstraints = graph
+  .cells()
+  .filter((cell) => passerMovesByCell.get(cell).size > 0)
+  .map((cell) => {
+    const pMap = passerMovesByCell.get(cell);
+    const entries = [...pMap.entries()].map(([pid, passSet]) => ({
+      piece: pieces[pid],
+      isQueen: pieces[pid].isQueen,
+      passSet,
+    }));
+    const scanCells = [
+      ...entries.flatMap(({ piece }) =>
+        piece.isQueen
+          ? [vqHi(piece), vqLo(piece), vdCell(piece)]
+          : [vpCell(piece), vdCell(piece)],
+      ),
+      vx.at(cell),
+    ];
+    return new NFA(passerMaxSpec(entries), 'max-passer-depth', scanCells);
+  });
+
+// 6. Per-piece canonical precedence depth VD[p]:
+// - Unmoved: VD[p] = 1.
+// - Moved to dest through mid: every original occupant O on {dest} U mid must
+//   have moved (VD[O] >= 2), and VD[p] = 1 + max(1, VX[dest], max VD[O]).
+const vxPlusOneKey = Pair.fnToKey((vxVal, vdVal) => vdVal === vxVal + 1, shape);
+const origPlusOneKey = Pair.fnToKey((vo, vdVal) => vo >= 2 && vdVal === vo + 1, shape);
+
+// States: 'orig' reads numOrig original-occupant depths (each >= 2), optional
+// 'pass' reads VX[dest] (>= 1), 'self' requires VD[p] === mx + 1, 'done' accepts.
+const depthSpecCache = new Map();
+const getDepthSpec = (numOrig, hasDestPass) => {
+  const tag = `${numOrig}:${hasDestPass ? 1 : 0}`;
+  if (!depthSpecCache.has(tag)) {
+    depthSpecCache.set(
+      tag,
+      NFA.encodeSpec({
+        startState: { phase: 'orig', idx: 0, mx: 1 },
+        transition: ({ phase, idx, mx }, v) => {
+          if (phase === 'orig') {
+            if (v < 2) return undefined;
+            const nmx = Math.max(mx, v);
+            if (idx + 1 < numOrig) return { phase: 'orig', idx: idx + 1, mx: nmx };
+            return { phase: hasDestPass ? 'pass' : 'self', idx: 0, mx: nmx };
+          }
+          if (phase === 'pass') {
+            return { phase: 'self', idx: 0, mx: Math.max(mx, v) };
+          }
+          if (phase === 'self') {
+            return v === mx + 1 ? { phase: 'done', idx: 0, mx: 0 } : undefined;
+          }
+          return undefined;
+        },
+        accept: ({ phase }) => phase === 'done',
+      }, shape),
+    );
+  }
+  return depthSpecCache.get(tag);
+};
+
+const pieceDepthConstraints = pieces.map((p) => {
+  const branches = p.moves.map((mv, mIdx) => {
+    const moveIdx = mIdx + 1;
+    const guard = p.isQueen
+      ? queenSplit(moveIdx).map((val, i) => new Given(i === 0 ? vqHi(p) : vqLo(p), val))
+      : [new Given(vpCell(p), moveIdx)];
+
+    if (moveIdx === 1) {
+      return new And([...guard, new Given(vdCell(p), 1)]);
+    }
+
+    const origVdCells = [mv.dest, ...mv.mid]
+      .map((sq) => origByCell.get(sq))
+      .filter((o) => o !== undefined)
+      .map((o) => vdCell(o));
+    const hasDestPass = passerMovesByCell.get(mv.dest).size > 0;
+
+    let depthConstraint;
+    if (origVdCells.length === 0 && !hasDestPass) {
+      depthConstraint = new Given(vdCell(p), 2);
+    } else if (origVdCells.length === 0 && hasDestPass) {
+      depthConstraint = new Pair(vxPlusOneKey, 'depth-from-pass', vx.at(mv.dest), vdCell(p));
+    } else if (origVdCells.length === 1 && !hasDestPass) {
+      depthConstraint = new Pair(origPlusOneKey, 'depth-from-orig', origVdCells[0], vdCell(p));
+    } else {
+      const cells = [
+        ...origVdCells,
+        ...(hasDestPass ? [vx.at(mv.dest)] : []),
+        vdCell(p),
+      ];
+      depthConstraint = new NFA(
+        getDepthSpec(origVdCells.length, hasDestPass),
+        'piece-depth',
+        cells,
+      );
+    }
+    return new And([...guard, depthConstraint]);
+  });
+  return new Or(branches);
+});
+
+// 7. Moved flags VM, alternation move-count balance (nW - nB = VT - 1 in {0, 1}),
+// and at least one White move made.
+const movedFlagKey = Pair.fnToKey((vd, vm) => (vd === 1) === (vm === 1), shape);
+const movedFlagLinks = pieces.map(
+  (p) => new Pair(movedFlagKey, 'moved-flag', vdCell(p), vmCell(p)),
+);
+const whiteVmCells = pieces.filter((p) => p.color === 'W').map(vmCell);
+const blackVmCells = pieces.filter((p) => p.color === 'B').map(vmCell);
+const turnBalance = [
+  // sum(B_VM) - sum(W_VM) + VT = (16 + nB) - (16 + nW) + VT = 1  <=>  nW - nB = VT - 1.
+  new Sum(1, ...blackVmCells, ...whiteVmCells.map((c) => [c, -1]), 'VT'),
+  new ContainAtLeast('2', ...whiteVmCells),
+];
+
+// 8. Final-position check legality:
+// - VT = 1 (nW = nB, White to move): Black King cannot be in check.
+// - VT = 2 (nW = nB + 1, Black to move): White King cannot be in check.
+// Ray NFA over ['VT', VL[kingSq], ...VL[raySq]]: if VT === forbiddenTurn and
+// VL[kingSq] === kingCode, the first non-empty square along the ray cannot
+// hold an opponent piece that attacks along that ray.
+const checkRaySpec = (forbiddenTurn, kingCode, dangerByStep) => NFA.encodeSpec({
+  startState: { phase: 'turn', step: 0 },
+  transition: ({ phase, step }, v) => {
+    if (phase === 'turn') {
+      return { phase: v === forbiddenTurn ? 'king' : 'safe', step: 0 };
+    }
+    if (phase === 'king') {
+      return { phase: v === kingCode ? 'scan' : 'safe', step: 0 };
+    }
+    if (phase === 'scan') {
+      if (v === 1) {
+        return step + 1 < dangerByStep.length
+          ? { phase: 'scan', step: step + 1 }
+          : { phase: 'safe', step: 0 };
+      }
+      if (dangerByStep[step].has(v)) return undefined;
+      return { phase: 'safe', step: 0 };
+    }
+    return { phase: 'safe', step: 0 };
+  },
+  accept: ({ phase }) => phase === 'safe',
+}, shape);
+
+const ALL_RAY_DIRS = [...ORTHO_DIRS, ...DIAG_DIRS];
+
+const canAttackAlongRay = (piece, dr, dc, dist) => {
+  const t = piece.type.toUpperCase();
+  const isOrtho = dr === 0 || dc === 0;
+  if (t === 'Q') return true;
+  if (t === 'R') return isOrtho;
+  if (t === 'B') return !isOrtho;
+  if (t === 'K') return dist === 1;
+  if (t === 'P') {
+    // White pawn at s attacks king at k = s + (-1, +/-1), so ray k->s has dr = +1.
+    const expectedDr = piece.color === 'W' ? 1 : -1;
+    return dist === 1 && dr === expectedDr && Math.abs(dc) === 1;
+  }
+  return false;
+};
+
+const kingCheckConstraints = [
+  { king: pieces.find((p) => p.type === 'K'), forbiddenTurn: 2 },
+  { king: pieces.find((p) => p.type === 'k'), forbiddenTurn: 1 },
+].flatMap(({ king, forbiddenTurn }) => {
+  const oppColor = king.color === 'W' ? 'B' : 'W';
+  return king.moves.flatMap((km) => {
+    const kCell = km.dest;
+    const kCode = landerCode(kCell, king.id);
+
+    return ALL_RAY_DIRS.flatMap(([dr, dc]) => {
+      const rayCells = graph.ray(kCell, dr, dc).slice(1);
+      const dangerSets = rayCells.map((sq, i) => {
+        const danger = new Set();
+        landersByCell.get(sq).forEach((p, idx) => {
+          if (p.color === oppColor && canAttackAlongRay(p, dr, dc, i + 1)) {
+            danger.add(idx + 2);
+          }
+        });
+        return danger;
+      });
+
+      let lastDanger = -1;
+      for (let i = 0; i < dangerSets.length; i++) {
+        if (dangerSets[i].size > 0) lastDanger = i;
+      }
+      if (lastDanger < 0) return [];
+
+      const trimmedCells = rayCells.slice(0, lastDanger + 1);
+      const trimmedDanger = dangerSets.slice(0, lastDanger + 1);
+      return [
+        new NFA(
+          checkRaySpec(forbiddenTurn, kCode, trimmedDanger),
+          'king-not-in-check',
+          ['VT', vl.at(kCell), ...vl.at(trimmedCells)],
+        ),
+      ];
+    });
+  });
+});
 
 return [
   shape,
-  new Given('R5C4', 2),
-  new Given('R5C5', 1),
-  // Only the Var layers use the widened range; grid cells hold 1-8.
-  graph.makeReplicate(new Given('R1C1', 1, 2, 3, 4, 5, 6, 7, 8)),
-  dest.toVar('destination'),
-  code.toVar('depth'),
-  arrival.toVar('arrival'),
-  pass.toVar('pass'),
-  new Var('S', 'side to move', 1),
-  new Given(SIDE_CELL, 1, 2),
-  ...PIECES.map(p => new Given(dest.at(p.start), ...p.moves.map((_, i) => i + 1))),
-  ...PIECES.map(p => new Or(pieceBranches(p))),
-  ...landable.map(arrivalConstraint),
-  ...passable.map(passConstraint),
-  new NFA(countSpec, 'move-counts', ...PIECES.map(p => code.at(p.start)), SIDE_CELL),
-  ...checkConstraints('w'),
-  ...checkConstraints('b'),
+  vpVar,
+  vqVar,
+  vl.toVar('square lander code'),
+  vdVar,
+  vx.toVar('square max passer depth'),
+  vmVar,
+  vtVar,
+  boardDigits,
+  ...givens,
+  ...pieceDomains,
+  ...vlDomains,
+  ...vxNoPasserDomains,
+  vmDomains,
+  vtDomain,
+  ...landerLinks,
+  ...digitLinks,
+  ...passerDepthConstraints,
+  ...pieceDepthConstraints,
+  ...movedFlagLinks,
+  ...turnBalance,
+  ...kingCheckConstraints,
 ];

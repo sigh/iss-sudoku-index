@@ -3,31 +3,17 @@
 // Video: https://www.youtube.com/watch?v=wiP7-PmQ74U
 // Source: https://sudokupad.app/q66okox4du
 
-// Rules encoded here:
-//   1. Normal sudoku rules apply.
-//   2. Renban: digits along a purple line form a set of consecutive digits in
-//      any order.
-//   3. German whispers: adjacent digits along a green line differ by at least 5.
-//   4. Equal-sum: box borders divide a blue line into multiple segments which
-//      have the same sum; different lines may have different sums.
-// The puzzle is a black-and-white photocopy: every line is drawn in the same
-// grey, no line's colour is recoverable, and the rules warn that not all three
-// types need occur. So each line's type is unknown and every line is encoded as
-// a disjunction over the three rules, independently per line (the rules state no
-// correspondence tying the types together or requiring each type to be used).
-// There are no givens.
+// Standard 9x9 Sudoku. Each of the 8 grey lines was originally a purple Renban,
+// a green German Whisper (difference >= 5), or a blue Equal-sum line (box borders
+// divide the line into multiple segments with equal sum; different lines may have
+// different sums). Not all three line types need appear.
 //
-// Not encoded: "You assume the original had a unique solution, but is it still
-// reconstructible?" -- the premise that the intended type assignment is the one
-// whose resulting puzzle is itself uniquely solvable. That is a condition on the
-// solution set of the encoding rather than on a grid, so it is omitted and this
-// encoding is far looser than the original puzzle.
+// Omitted rule: Uniqueness-as-a-clue ("You assume the original had a unique
+// solution, but is it still reconstructible?"), which selects the line-type
+// assignment whose fixed-type puzzle has a unique solution.
 
-// Cell paths transcribed from the eight drawn grey strokes. Every stroke
-// waypoint sits on a cell centre; runs longer than one cell are straight
-// diagonals, whose interpolated cells are listed. `closed` marks a stroke whose
-// last waypoint returns to its first.
-const LINES = [
+// The 8 grey lines drawn on the board, in drawn order (closed: true marks a loop).
+const lines = [
   { cells: ['R9C3', 'R8C3', 'R7C2', 'R7C1', 'R8C2', 'R8C1', 'R9C2', 'R9C1'], closed: false },
   { cells: ['R6C9', 'R6C8', 'R5C7', 'R5C6', 'R4C6', 'R4C5', 'R3C5', 'R2C4', 'R1C4'], closed: false },
   { cells: ['R2C8', 'R2C9', 'R1C9', 'R1C8'], closed: true },
@@ -38,21 +24,28 @@ const LINES = [
   { cells: ['R3C6', 'R4C7', 'R3C7'], closed: true },
 ];
 
-// One line, type unknown: at least one of the three rules holds on it.
-// Whisper binds consecutive pairs by list order, so a closed stroke repeats its
-// first cell to cover the wrap-around edge. Renban is set-based and needs no
-// repeat. RegionSumLine splits the list by walking it, and a repeated first cell
-// would create a spurious extra segment; the two closed strokes need no rotation
-// either, since #2 lies wholly inside box 3 (one segment) and every cell of #7
-// lies in a different box (three one-cell segments), so their cyclic and linear
-// segmentations agree.
-const lineConstraint = ({ cells, closed }) => new Or([
-  new Renban(...cells),
-  new Whisper(5, ...(closed ? [...cells, cells[0]] : cells)),
-  new RegionSumLine(...cells),
-]);
+const boxIndex = (cell) => {
+  const { row, col } = parseCellId(cell);
+  return Math.floor((row - 1) / 3) * 3 + Math.floor((col - 1) / 3);
+};
+
+// Rule 4 states "Box borders divide a blue line into multiple segments", so only
+// lines crossing at least one box border are eligible for RegionSumLine (a
+// single-box RegionSumLine would also emit no handlers and make Or vacuous).
+// Closed loops repeat their first cell for Whisper to cover the closing edge,
+// while Renban and RegionSumLine take the distinct cell list.
+const lineConstraints = lines.map(({ cells, closed }) => {
+  const walk = closed ? [...cells, cells[0]] : cells;
+  const crossesBoxBorder = new Set(cells.map(boxIndex)).size >= 2;
+  const options = [
+    new Renban(...cells),
+    new Whisper(5, ...walk),
+    ...(crossesBoxBorder ? [new RegionSumLine(...cells)] : []),
+  ];
+  return new Or(options);
+});
 
 return [
   new Shape('9x9'),
-  ...LINES.map(lineConstraint),
+  ...lineConstraints,
 ];

@@ -3,118 +3,116 @@
 // Video: https://www.youtube.com/watch?v=VJjYOgwh45w
 // Source: https://cracking-the-cryptic.web.app/sudoku/4NHM9TGmRj
 
-// Japanese Sums on a 7x7 board with no boxes: each cell either stays empty
-// or holds a digit 1-5, no digit repeats within a row or column, and the
-// numbers printed outside a lane give the sums of its maximal runs of filled
-// cells, in order, one number per run, read in the same direction as the
-// lane (left to right for a row, top to bottom for a column).
+// Japanese Sums on a 7x7 board (canvas R4C4-R10C10, framed by a single
+// 49-cell region border; no boxes, no givens). The source carries no rules
+// text, only the drawn canvas text "Japanese Sums" (R1C2/R1C4) and "1-5"
+// (R2C1) plus the 3-wide outside clue bands above and left of the board:
 //
-// Encoded on a Raw shape with range 0-5 -- 0 means "empty", 1-5 the digit --
-// because a lane holds several empty cells and a default Sudoku grid's
-// implicit row/column all-different would read those as repeats. Every
-// row/column rule is therefore stated here explicitly.
-//
-// Omitted: R1's run sums. The source prints no clue stack beside R1, and the
-// clue arithmetic (columns total 72, the six clued rows total 65) shows R1
-// must still hold digits summing to 7, so the stack is missing rather than
-// absent by design. R1 is left with only the digit-uniqueness rule and its
-// columns' constraints; nothing stands in for the sums it should have.
+// - Each cell is either blank (encoded as 0) or holds a digit 1-5 (from the
+//   drawn "1-5" legend, consistent with column 3 summing to 7 + 8 = 15 =
+//   1+2+3+4+5 and every printed line sum <= 15).
+// - Each digit 1-5 appears at most once in every row and every column; blanks
+//   may repeat freely.
+// - Each clued row or column has a stack of numbers giving, in order, the sum
+//   of each maximal contiguous run of non-blank cells in that line, separated
+//   by one or more blank cells (bijection between clues and runs).
+// - Reading order: each clue stack reads in the same direction as its line
+//   (left-to-right for rows, top-to-bottom for columns), so the clue farthest
+//   from the board is the first run; short stacks sit adjacent to the board.
+// - Board row 1 (canvas R4) has no outside clues, so it gets the per-row
+//   digit-distinctness rule and no run-sum rule. The seven column stacks sum
+//   to 72 while the six clued row stacks sum to 65, so row 1 holds digits
+//   summing to 7 and cannot be all blank.
 
 const shape = new Shape('7x7', '0-5', 'Raw');
 const graph = cellGraph(shape);
-const geometry = graph.gridGeometry();
-const rows = graph.rows();       // rows[i]: R(i+1)C1 .. R(i+1)C7, left to right
-const columns = graph.columns(); // columns[j]: R1C(j+1) .. R7C(j+1), top to bottom
 
-const EMPTY = 0;
+const BLANK = 0;
 
-// Clue stacks transcribed from the numbers drawn in the three-cell band left
-// of each row and above each column, ordered outermost band cell first --
-// the same order as the runs they label. Blank outer band cells (rows 5-7,
-// columns 1 and 4-7) carry no clue and simply shorten the stack. R1's stack
-// is null: nothing is drawn beside it.
-const ROW_CLUES = [
-  null,
-  [5, 3, 2],
-  [6, 2, 4],
-  [3, 5, 3],
-  [7, 6],
-  [6, 3],
-  [5, 5],
-];
+// Outside-clue stacks in board coordinates (board R1C1 = canvas R4C4),
+// farthest-from-board first. Transcribed from margin cell values (1-digit
+// clues) and R3C8-R3C10 text overlays (10, 11, 12).
+const ROW_CLUES = {
+  // Board row 1 (canvas R4) carries no outside clues.
+  2: [5, 3, 2],
+  3: [6, 2, 4],
+  4: [3, 5, 3],
+  5: [7, 6],
+  6: [6, 3],
+  7: [5, 5],
+};
 
-const COL_CLUES = [
-  [4],
-  [5, 6],
-  [7, 8],
-  [9],
-  [10],
-  [11],
-  [12],
-];
+const COL_CLUES = {
+  1: [4],
+  2: [5, 6],
+  3: [7, 8],
+  4: [9],
+  5: [10],
+  6: [11],
+  7: [12],
+};
 
-// ---- No repeated digit in a lane ----
-// One machine reused by every lane: 0 (empty) leaves the seen-digit bitmask
-// alone, so a lane may hold any number of empty cells, while a second copy of
-// a digit 1-5 rejects. 32 states, kept as its own constraint so the bitmask
-// does not multiply against the run/sum machine's state.
-const uniqueSpec = NFA.encodeSpec({
-  startState: { seen: 0 },
-  transition: ({ seen }, value) => {
-    if (value === EMPTY) return { seen };
+// Per-line "each digit 1-5 at most once, ignoring blanks". State tracks a
+// 5-bit mask of nonzero digits seen so far; 0 (blank) leaves the mask
+// unchanged, and a repeated nonzero digit rejects.
+const distinctNonzeroSpec = NFA.encodeSpec({
+  startState: { mask: 0 },
+  transition: (state, value) => {
+    if (value === BLANK) return state;
     const bit = 1 << (value - 1);
-    if (seen & bit) return undefined;
-    return { seen: seen | bit };
+    if (state.mask & bit) return undefined;
+    return { mask: state.mask | bit };
   },
   accept: () => true,
-}, geometry);
+}, shape);
 
-const uniqueRules = [
-  ...rows.map((cells, i) => new NFA(uniqueSpec, `row-${i + 1}-unique`, ...cells)),
-  ...columns.map((cells, j) => new NFA(uniqueSpec, `col-${j + 1}-unique`, ...cells)),
-];
-
-// ---- Run sums, in clue order ----
-// Scanning the lane in clue order: `phase` is 'gap' (before the next run, or
-// on an empty cell) or 'run' (inside run number `idx`, `sum` its total so
-// far). Leaving a run checks its clue; a lane with more runs than clues, or
-// fewer, rejects -- the clue count fixes the number of runs exactly.
-function laneSumSpec(clues) {
-  const k = clues.length;
+// Run-sum machine for one clued line. `phase` is 'gap' (between runs, with
+// `idx` naming the next clue to match) or 'run' (inside run `idx`, with `sum`
+// accumulating its digits). A blank closes an open run only when `sum` equals
+// `clues[idx]`; opening a run past the last clue or exceeding `clues[idx]`
+// rejects. Acceptance requires all clues to have been matched.
+function runSumSpec(clues) {
+  const count = clues.length;
   return NFA.encodeSpec({
     startState: { phase: 'gap', idx: 0, sum: 0 },
     transition: (state, value) => {
-      const { phase, idx } = state;
-      if (phase === 'gap') {
-        if (value === EMPTY) return { phase: 'gap', idx, sum: 0 };
-        if (idx >= k) return undefined; // more runs than clues
-        if (value > clues[idx]) return undefined;
-        return { phase: 'run', idx, sum: value };
+      if (state.phase === 'gap') {
+        if (value === BLANK) return state;
+        if (state.idx >= count) return undefined;
+        if (value > clues[state.idx]) return undefined;
+        return { phase: 'run', idx: state.idx, sum: value };
       }
-      if (value === EMPTY) {
-        if (state.sum !== clues[idx]) return undefined;
-        return { phase: 'gap', idx: idx + 1, sum: 0 };
+      if (value === BLANK) {
+        if (state.sum !== clues[state.idx]) return undefined;
+        return { phase: 'gap', idx: state.idx + 1, sum: 0 };
       }
-      const sum = state.sum + value;
-      if (sum > clues[idx]) return undefined;
-      return { phase: 'run', idx, sum };
+      const nextSum = state.sum + value;
+      if (nextSum > clues[state.idx]) return undefined;
+      return { phase: 'run', idx: state.idx, sum: nextSum };
     },
     accept: (state) => {
-      if (state.phase === 'gap') return state.idx === k; // every run closed
-      // Lane ends inside a run: it must be the last one, and complete.
-      return state.idx === k - 1 && state.sum === clues[state.idx];
+      if (state.phase === 'gap') return state.idx === count;
+      return state.idx === count - 1 && state.sum === clues[state.idx];
     },
-  }, geometry);
+  }, shape);
 }
 
-const rowSumRules = rows.flatMap((cells, i) => ROW_CLUES[i] === null ? []
-  : [new NFA(laneSumSpec(ROW_CLUES[i]), `row-${i + 1}-sums`, ...cells)]);
-const colSumRules = columns.map((cells, j) =>
-  new NFA(laneSumSpec(COL_CLUES[j]), `col-${j + 1}-sums`, ...cells));
+const distinctRules = [
+  ...graph.rows().map((cells, i) =>
+    new NFA(distinctNonzeroSpec, `rowDistinct${i + 1}`, ...cells)),
+  ...graph.columns().map((cells, i) =>
+    new NFA(distinctNonzeroSpec, `colDistinct${i + 1}`, ...cells)),
+];
+
+const sumRules = [
+  ...Object.entries(ROW_CLUES).map(([r, clues]) =>
+    new NFA(runSumSpec(clues), `rowSum${r}`, ...graph.row(Number(r)))),
+  ...Object.entries(COL_CLUES).map(([c, clues]) =>
+    new NFA(runSumSpec(clues), `colSum${c}`, ...graph.column(Number(c)))),
+];
 
 return [
   shape,
-  ...uniqueRules,
-  ...rowSumRules,
-  ...colSumRules,
+  ...distinctRules,
+  ...sumRules,
 ];

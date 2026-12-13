@@ -3,31 +3,35 @@
 // Video: https://www.youtube.com/watch?v=NEHtRZBNU28
 // Source: https://sudokupad.app/op6i0frj9g
 
-// Rules:
-// - Normal sudoku.
-// - Each digit corresponds to a letter; different digits may share a letter,
-//   but different letters always correspond to different digits. So no digit
-//   may appear both in a cell marked with one letter and in a cell marked
-//   with a different letter.
-// - Cages: digits do not repeat, and the digits that are not ignored sum to
-//   the total. Some digits are ignored; a digit ignored in one cage is ignored
-//   in all of them (one global ignored set).
-// - Thermometers increase from the bulb.
-// - OMITTED: "This puzzle contains as many 3s in corners as possible." A
-//   maximisation over the whole solution set; not encoded.
+// Rules encoded:
+// - Normal 9x9 Sudoku (shape widened to 0-9 so ignored cage cells can take
+//   effective value 0; board cells are restricted back to 1-9).
+// - Letter-to-digit mapping: each digit maps to a letter; different digits may
+//   share a letter, while different letters always correspond to different
+//   digits (encoded directly as AllDifferent between every pair of differently
+//   lettered cells that do not already share a Sudoku house).
+// - Cages with globally ignored digits: digits in cages cannot repeat (every
+//   cage lies inside a single 3x3 box), and some globally fixed subset of
+//   digits contributes 0 to every cage total while the remaining digits
+//   contribute their face value.
+// - Thermometers: digits strictly increase from bulb to tip.
+//
+// Omitted rule:
+// - "This puzzle contains as many 3s in corners as possible." Maximising a
+//   count over the set of grids satisfying the other rules is not expressible
+//   as a per-grid ISS constraint.
 
-// Letter marks, from the drawn cell text.
-const LETTERS = {
-  A: ['R4C1', 'R4C2', 'R4C3', 'R5C7', 'R5C9', 'R2C1', 'R2C8', 'R2C9'],
-  H: ['R6C3', 'R5C8'],
-  I: ['R6C1', 'R2C5'],
-  R: ['R6C2', 'R8C1', 'R1C7'],
-  T: ['R8C3', 'R4C6', 'R2C7'],
-  K: ['R9C3', 'R6C9', 'R3C7'],
-  N: ['R8C4', 'R2C6', 'R3C2'],
-};
+const shape = new Shape('9x9', '0-9');
+const graph = cellGraph(shape);
 
-// Cages [total, cells], from the drawn killer cages.
+// Board cells hold standard Sudoku digits 1-9; value 0 is reserved for ignored
+// cage contributions in the auxiliary Var groups.
+const boardDigits = graph.makeReplicate(
+  new Given('R1C1', 1, 2, 3, 4, 5, 6, 7, 8, 9),
+);
+
+// Drawn cages (total and cell list). Every cage lies within one 3x3 box, so
+// normal Sudoku already enforces no repeated digits within each cage.
 const CAGES = [
   [17, ['R4C4', 'R4C5', 'R4C6', 'R5C4', 'R5C5', 'R5C6', 'R6C4', 'R6C5', 'R6C6']],
   [7, ['R8C8']],
@@ -40,53 +44,86 @@ const CAGES = [
   [2, ['R4C1', 'R4C2', 'R4C3']],
 ];
 
-// Thermometers, bulb first, from the drawn thermometers.
+// Drawn thermometers, ordered from bulb to tip.
 const THERMOS = [
   ['R3C4', 'R3C5', 'R3C6', 'R2C6'],
   ['R9C5', 'R9C6', 'R9C7', 'R9C8'],
   ['R1C2', 'R1C3', 'R2C3', 'R3C3'],
 ];
 
-// The value range includes 0 so the counted-value Vars can hold "ignored".
-const shape = new Shape('9x9', '0-9');
-const graph = cellGraph(shape);
+// Drawn letter overlays grouped by letter.
+const LETTER_CELLS = {
+  A: ['R2C1', 'R2C8', 'R2C9', 'R4C1', 'R4C2', 'R4C3', 'R5C7', 'R5C9'],
+  H: ['R5C8', 'R6C3'],
+  I: ['R2C5', 'R6C1'],
+  K: ['R3C7', 'R6C9', 'R9C3'],
+  N: ['R2C6', 'R3C2', 'R8C4'],
+  R: ['R1C7', 'R6C2', 'R8C1'],
+  T: ['R2C7', 'R4C6', 'R8C3'],
+};
 
-// VC<d> is digit d's counted value: d if counted in cage totals, 0 if ignored.
-const counted = new Var('C', 'counted value per digit', 9);
-const countedCells = counted.cells();
+// VF[d] holds the global cage contribution of digit d (1..9): either 0 if d is
+// ignored in all cages, or d itself if d is counted in all cages.
+const digitContribVar = new Var('F', 'global cage contribution per digit', 9);
+const digitContribCells = Array.from(
+  { length: 9 },
+  (_, i) => digitContribVar.cell(i + 1),
+);
+const digitContribDomains = digitContribCells.map(
+  (cell, i) => new Given(cell, 0, i + 1),
+);
+// "Some digits must be ignored for cage totals."
+const someIgnored = new ContainAtLeast('0', ...digitContribCells);
 
-// One effective-value Var per cage cell: the counted value of its digit.
+// VE holds the effective cage contribution (0 or face value) of each cell
+// appearing in a cage; ValueIndexing maps board digit d in 1..9 to VF[d].
 const cageCells = CAGES.flatMap(([, cells]) => cells);
-const effective = new Var('E', 'effective cage value', cageCells.length);
-const effectiveOf = new Map(cageCells.map((c, i) => [c, effective.cells()[i]]));
+const effVar = new Var('E', 'effective cage cell values', cageCells.length);
+const effCellByBoard = Object.fromEntries(
+  cageCells.map((cell, i) => [cell, effVar.cell(i + 1)]),
+);
+const effLookups = cageCells.map(
+  cell => new ValueIndexing(effCellByBoard[cell], cell, ...digitContribCells),
+);
+const cageSums = CAGES.map(
+  ([total, cells]) => new Sum(total, ...cells.map(cell => effCellByBoard[cell])),
+);
 
-const letterNames = Object.keys(LETTERS);
-const crossLetterPairs = letterNames.flatMap((x, i) =>
-  letterNames.slice(i + 1).flatMap(y =>
-    LETTERS[x].flatMap(a => LETTERS[y].map(b => [a, b]))));
+// Different letters always correspond to different digits: require every pair
+// of cells carrying distinct letters (not already sharing a Sudoku house) to
+// hold different digits.
+const housesByCell = new Map(graph.cells().map(cell => [cell, new Set()]));
+graph.rowsColumnsBoxes().forEach((house, houseIdx) => {
+  house.forEach(cell => housesByCell.get(cell).add(houseIdx));
+});
+const sharesHouse = (a, b) => {
+  const ha = housesByCell.get(a);
+  for (const h of housesByCell.get(b)) {
+    if (ha.has(h)) return true;
+  }
+  return false;
+};
+const letterEntries = Object.entries(LETTER_CELLS).flatMap(
+  ([letter, cells]) => cells.map(cell => [letter, cell]),
+);
+const letterConstraints = letterEntries.flatMap(([letterA, cellA], i) =>
+  letterEntries
+    .slice(i + 1)
+    .filter(([letterB, cellB]) => letterA !== letterB && !sharesHouse(cellA, cellB))
+    .map(([, cellB]) => new AllDifferent(cellA, cellB)),
+);
+
+const thermoConstraints = THERMOS.map(cells => new Thermo(...cells));
 
 return [
   shape,
-  // Grid cells hold 1-9.
-  graph.makeReplicate(new Given('R1C1', 1, 2, 3, 4, 5, 6, 7, 8, 9)),
-  counted,
-  effective,
-
-  // Different letters -> different digits.
-  ...crossLetterPairs.map(([a, b]) => new AllDifferent(a, b)),
-
-  // Ignored-digit set.
-  ...countedCells.map((c, i) => new Given(c, 0, i + 1)),
-  new ContainAtLeast('0', ...countedCells),  // "some digits must be ignored"
-
-  // Each cage cell's effective value is VC[its digit] (ValueIndexing:
-  // valueCell = indexedCells[controlCell - 1]).
-  ...cageCells.map(c => new ValueIndexing(effectiveOf.get(c), c, ...countedCells)),
-
-  // Cage totals over effective values. The no-repeat clause needs no extra
-  // constraint: every cage lies inside one row or one box.
-  ...CAGES.map(([total, cells]) =>
-    new Sum(total, ...cells.map(c => effectiveOf.get(c)))),
-
-  ...THERMOS.map(cells => new Thermo(...cells)),
+  boardDigits,
+  digitContribVar,
+  ...digitContribDomains,
+  someIgnored,
+  effVar,
+  ...effLookups,
+  ...cageSums,
+  ...letterConstraints,
+  ...thermoConstraints,
 ];

@@ -1,33 +1,25 @@
-// Title: unknown
+// Title: Samurain
 // Author: Unknown
 // Video: https://www.youtube.com/watch?v=JWgsqLKptho
 // Source: https://cracking-the-cryptic.web.app/sudoku/drm8J7hr62
 
-// The source carries no rules text at all -- no title, no author, no rules, no
-// givens. Everything encoded below is read off the drawn board.
+// Rules (from the video's on-screen rules panel):
+// - Only digits 1-9 may be placed in the 59 white squares; the 22 black
+//   squares are blocked. No digit may repeat in any row or column. No 3x3
+//   box uniqueness applies.
+// - Within each row (left to right) and column (top to bottom), each maximal
+//   contiguous run of white squares forms a base-10 integer entry. Each
+//   outside clue gives the sum of all entries in its row or column.
 //
-// Rules encoded here:
-//   * The board is a 9x9 crossword grid. 22 squares are painted black and hold
-//     no digit; each of the other 59 squares holds a digit 1-9.
-//   * The black squares cut every row into "across" entries and every column
-//     into "down" entries. An entry is a maximal run of white squares, read
-//     left-to-right along a row and top-to-bottom down a column, and is one
-//     multi-digit number; a run one square long is a one-digit entry.
-//   * The number printed to the left of a row is the total of that row's
-//     across entries. The number printed above a column is the total of that
-//     column's down entries.
-//
-// Omitted: any digit-uniqueness ("sudoku") layer -- no digit repeats in a row,
-// a column or a 3x3 box. The board is drawn on a 9x9 sudoku app and the video
-// calls the puzzle a maths/sudoku/crossword hybrid, but the source states no
-// rule, and the drawn art distinguishes none of "no uniqueness at all",
-// "rows and columns only", and "rows, columns and boxes". Adding one would
-// tighten the encoding past anything the source says, so all three are left
-// out and the grid is built on the `Raw` grid type, which has no implicit
-// row/column/box rules of its own.
+// Model: a 9x9 Raw grid over 0-9 with black squares pinned to 0, white squares
+// restricted to 1-9, AllDifferent on each row's and column's white squares,
+// and weighted Sum constraints for the 18 outside clues.
 
-// Black squares, transcribed from the 22 black 1x1 shapes drawn on the board.
-const BLACK = [
+const shape = new Shape('9x9', '0-9', 'Raw');
+const graph = cellGraph(shape);
+
+// 22 black squares from the drawn 1x1 black underlays.
+const BLACK_CELLS = new Set([
   'R1C3', 'R1C5', 'R1C7',
   'R2C2', 'R2C9',
   'R3C4', 'R3C6', 'R3C8',
@@ -37,107 +29,110 @@ const BLACK = [
   'R7C2', 'R7C4', 'R7C6',
   'R8C1', 'R8C8',
   'R9C3', 'R9C5', 'R9C7',
-];
+]);
 
-// The 18 numbers printed outside the board: nine to the left of rows R1..R9,
-// nine above columns C1..C9, in board order. Two of the row numbers are
-// printed with a leading '#' ("#325856" beside R2, "#978128" beside R8); they
-// are read as the decimal numbers 325856 and 978128, the same as the other
-// sixteen.
-const ACROSS_TOTALS = [111, 325856, 146, 10168, 707, 6992, 277, 978128, 174];
-const DOWN_TOTALS = [844, 2467, 561, 857, 144, 1033, 1221, 2891, 1376];
+// Outside row clues (left of R1..R9) from the drawn text overlays; R2 and R8
+// match the video board (325856, 978128), without the source's '#' prefix.
+const ROW_CLUES = [111, 325856, 146, 10168, 707, 6992, 277, 978128, 174];
 
-// A `Raw` 9x9 with values 0-9: 0 is the "no digit" value the black squares
-// take, 1-9 the digits a white square may hold.
-const shape = new Shape('9x9', '0-9', 'Raw');
-const graph = cellGraph(shape);
-const black = new Set(BLACK);
+// Outside column clues (above C1..C9) from the drawn text overlays.
+const COL_CLUES = [844, 2467, 561, 857, 144, 1033, 1221, 2891, 1376];
 
-const cells = graph.cells();
-const squares = [
-  graph.makeReplicate(
-    new Given(cells[0], 1, 2, 3, 4, 5, 6, 7, 8, 9),
-    cells.filter(cell => !black.has(cell))),
-  graph.makeReplicate(new Given(cells[0], 0), BLACK),
-];
+const blackList = graph.cells().filter(cell => BLACK_CELLS.has(cell));
+const whiteList = graph.cells().filter(cell => !BLACK_CELLS.has(cell));
 
-// The maximal runs of white squares along one row or column, in reading order.
-const entriesOf = (line) => {
-  const runs = [];
-  let run = [];
-  for (const cell of line) {
-    if (black.has(cell)) {
-      if (run.length) runs.push(run);
-      run = [];
-    } else {
-      run.push(cell);
-    }
+const splitRuns = line => line.reduce((runs, cell) => {
+  if (BLACK_CELLS.has(cell)) {
+    if (runs.length && runs[runs.length - 1].length) runs.push([]);
+  } else {
+    if (!runs.length) runs.push([]);
+    runs[runs.length - 1].push(cell);
   }
-  if (run.length) runs.push(run);
   return runs;
-};
+}, []).filter(run => run.length > 0);
 
-// The lanes carrying a printed total: the nine rows then the nine columns.
-const lanes = [
-  ...graph.rows().map((line, i) => ({ line, total: ACROSS_TOTALS[i] })),
-  ...graph.columns().map((line, i) => ({ line, total: DOWN_TOTALS[i] })),
+const lineSpecs = [
+  ...graph.rows().map((line, i) => ({
+    total: ROW_CLUES[i],
+    white: line.filter(cell => !BLACK_CELLS.has(cell)),
+    runs: splitRuns(line),
+  })),
+  ...graph.columns().map((line, i) => ({
+    total: COL_CLUES[i],
+    white: line.filter(cell => !BLACK_CELLS.has(cell)),
+    runs: splitRuns(line),
+  })),
 ];
 
-// A lane whose longest entry is over three squares is written as long addition
-// (see below), which needs one carry digit between each pair of adjacent
-// decimal columns. Each carry is forced by the equations it appears in, so none
-// is left free.
-const carryCount = (lane) =>
-  Math.max(...entriesOf(lane.line).map(entry => entry.length)) <= 3
-    ? 0 : String(lane.total).length - 1;
-const carryVar = new Var(
-  'K', 'carry', lanes.reduce((n, lane) => n + carryCount(lane), 0));
-let carriesUsed = 0;
-const nextCarry = () => carryVar.cell(++carriesUsed);
+// Sum caps coefficients at [-100, 100]. Lines whose longest entry has at most
+// 3 digits encode as one Sum with place weights 1, 10, 100; lines with 4- or
+// 6-digit entries split into base-100 chunks linked by carry Vars (0..9,
+// where at most 4 entries can carry at most 3).
+const carryCounts = lineSpecs.map(({ runs }) => {
+  const maxLen = Math.max(...runs.map(r => r.length));
+  return maxLen <= 3 ? 0 : Math.ceil(maxLen / 2) - 1;
+});
+const carryOffsets = carryCounts.reduce((acc, n) => {
+  acc.push((acc.length ? acc[acc.length - 1] : 0) + n);
+  return acc;
+}, []);
+const totalCarries = carryOffsets[carryOffsets.length - 1];
+const carryVar = new Var('C', 'base-100 sum carries', totalCarries);
 
-// One lane's clue: the lane's entries, as numbers, total `clueTotal`.
-//
-// Where every entry is at most three squares long the equation is one `Sum`
-// with the place-value coefficients (100, 10, 1) written out directly. ISS
-// caps `Sum` coefficients at 100, so a four- or six-square entry cannot be
-// weighted that way; those lanes get the identical equation written as school
-// long addition instead -- one `Sum` per decimal column p, reading
-//
-//   (digits in column p) + carry in = (digit p of the total) + 10 * carry out
-//
-// with no carry into the units column and none out of the top column, which is
-// what makes the columns telescope back to the plain total.
-const laneConstraints = (line, clueTotal) => {
-  const entries = entriesOf(line);
-  const longest = Math.max(...entries.map(entry => entry.length));
-  if (longest <= 3) {
-    return [new Sum(clueTotal, ...entries.flatMap(
-      entry => entry.map((cell, i) => [cell, 10 ** (entry.length - 1 - i)])))];
+const entrySums = lineSpecs.flatMap(({ total, runs }, idx) => {
+  const maxLen = Math.max(...runs.map(r => r.length));
+  if (maxLen <= 3) {
+    const terms = runs.flatMap(run => run.map((cell, i) => {
+      const weight = 10 ** (run.length - 1 - i);
+      return weight === 1 ? cell : [cell, weight];
+    }));
+    return [new Sum(total, ...terms)];
   }
-  const columns = String(clueTotal).length;
-  let carryIn = null;
-  return Array.from({ length: columns }, (_, p) => {
-    const digits = entries
-      .filter(entry => entry.length > p)
-      .map(entry => [entry[entry.length - 1 - p], 1]);
-    const carryOut = p === columns - 1 ? null : nextCarry();
-    const terms = [...digits];
-    if (carryIn) terms.push([carryIn, 1]);
-    if (carryOut) terms.push([carryOut, -10]);
-    carryIn = carryOut;
-    const digitOfTotal = Math.floor(clueTotal / 10 ** p) % 10;
-    // The top column has no carry out, so its terms are a plain sum.
-    return terms.every(([, coeff]) => coeff === 1)
-      ? new Sum(digitOfTotal, ...terms.map(([cell]) => cell))
-      : new Sum(digitOfTotal, ...terms);
-  });
-};
 
-const totals = lanes.flatMap(lane => laneConstraints(lane.line, lane.total));
+  const numChunks = Math.ceil(maxLen / 2);
+  const startCarry = idx === 0 ? 0 : carryOffsets[idx - 1];
+  const carries = Array.from(
+    { length: numChunks - 1 },
+    (_, j) => carryVar.cell(startCarry + j + 1),
+  );
+
+  return Array.from({ length: numChunks }, (_, j) => {
+    const isTop = j === numChunks - 1;
+    const chunkTotal = isTop
+      ? Math.floor(total / 100 ** j)
+      : Math.floor(total / 100 ** j) % 100;
+    const terms = [
+      ...(j > 0 ? [carries[j - 1]] : []),
+      ...runs.flatMap(run => {
+        const loIdx = run.length - 1 - 2 * j;
+        const hiIdx = loIdx - 1;
+        return [
+          ...(hiIdx >= 0 ? [[run[hiIdx], 10]] : []),
+          ...(loIdx >= 0 ? [run[loIdx]] : []),
+        ];
+      }),
+      ...(!isTop ? [[carries[j], -100]] : []),
+    ];
+    return new Sum(chunkTotal, ...terms);
+  });
+});
 
 return [
   shape,
   carryVar,
-  ...squares,
-  ...totals,
+  // Pin black squares to 0 and restrict white squares to 1-9.
+  new Replicate(
+    [new Given(blackList[0], 0)],
+    Replicate.encodeTargetCells(blackList, blackList[0], graph),
+    blackList[0],
+  ),
+  new Replicate(
+    [new Given(whiteList[0], 1, 2, 3, 4, 5, 6, 7, 8, 9)],
+    Replicate.encodeTargetCells(whiteList, whiteList[0], graph),
+    whiteList[0],
+  ),
+  // No digit repeats in any row or column.
+  ...lineSpecs.map(({ white }) => new AllDifferent(...white)),
+  // Outside entry sums.
+  ...entrySums,
 ];
