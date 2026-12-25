@@ -8,16 +8,12 @@
 // standard sudoku houses; there are no given boxes.
 //
 // In each region the leftmost cell of its topmost row is "circled". That
-// cell is exactly the region's row-major-first cell, so it is derived
-// rather than given: a single scanning NFA walks the whole grid in
-// row-major order and marks a cell circled iff its region label has not
-// appeared at any earlier cell. This relies on ChaosConstruction's own
-// canonical-label-order symmetry breaking (each region label first appears
-// strictly before the next), which makes "region label not seen before"
-// equivalent to "region label equals the count of distinct labels used so
-// far" -- a running counter, not a 9-bit seen-set. Verified in isolation
-// against a hand-built accept/reject table (region-sequence -> forced flag
-// sequence) before wiring it into the puzzle.
+// cell is exactly the region's row-major-first cell. Because
+// ChaosConstruction seeds priority anchors to labels 1-3, labels need not
+// first appear in strict row-major order; nine per-label NFAs (one per CC
+// label 1-9) scan [CC(c), flag(c)] in row-major order and mark the first
+// cell carrying each label as CIRCLED and every later cell as NOT_CIRCLED.
+// R1C1 is always the top-left cell of its region, so it is pinned CIRCLED.
 //
 // Every circled digit counts how many cells of its own region, itself
 // included, are visible in its column: a same-region run starting at the
@@ -47,22 +43,28 @@ const CIRCLED = 2;
 const circledScan = [];
 for (const cell of cells) circledScan.push(cc.at(cell), flag.at(cell));
 
-const circledSpec = NFA.encodeSpec({
-  // counter: the next region label (display value, 1-9) not yet seen.
-  // pendingIsNew: null while expecting a region-label read; the just
-  // computed isNew verdict while expecting the paired flag read.
-  startState: { counter: 1, pendingIsNew: null },
-  transition: ({ counter, pendingIsNew }, value) => {
-    if (pendingIsNew === null) {
-      const isNew = value === counter;
-      return { counter: isNew ? counter + 1 : counter, pendingIsNew: isNew };
+const circledLabelSpec = (label) => NFA.encodeSpec({
+  // Reads [CC(c), flag(c)] in row-major order for one CC label.
+  // First cell with CC === label must be CIRCLED; later cells with
+  // CC === label must be NOT_CIRCLED; cells with other labels are skipped.
+  startState: { seen: false, phase: 'cc' },
+  transition: ({ seen, phase }, value) => {
+    if (phase === 'cc') {
+      if (value === label) {
+        return { seen, phase: seen ? 'later' : 'first' };
+      }
+      return { seen, phase: 'skip' };
     }
-    const expected = pendingIsNew ? CIRCLED : NOT_CIRCLED;
-    if (value !== expected) return undefined;
-    return { counter, pendingIsNew: null };
+    if (phase === 'first') {
+      return value === CIRCLED ? { seen: true, phase: 'cc' } : undefined;
+    }
+    if (phase === 'later') {
+      return value === NOT_CIRCLED ? { seen: true, phase: 'cc' } : undefined;
+    }
+    // phase === 'skip'
+    return { seen, phase: 'cc' };
   },
-  // All nine regions must have been seen: counter walked 1 -> 10.
-  accept: ({ counter, pendingIsNew }) => pendingIsNew === null && counter === 10,
+  accept: ({ seen, phase }) => seen && phase === 'cc',
 }, 9);
 
 // --- Circled-cell visibility run (see header comment). ---
@@ -130,7 +132,9 @@ return [
   flag.makeReplicate(
     [new Given(flag.cells()[0], NOT_CIRCLED, CIRCLED)]),
 
-  new NFA(circledSpec, 'circled-derivation', circledScan),
+  ...Array.from({ length: 9 }, (_, i) =>
+    new NFA(circledLabelSpec(i + 1), `circled-label-${i + 1}`, circledScan)),
+  new Given(flag.at('R1C1'), CIRCLED),
 
   ...cells.map(cell => new Or([
     new Given(flag.at(cell), NOT_CIRCLED),

@@ -24,73 +24,57 @@ const rn = graph.makeOverlay('VN');
 
 // --- Deriving RN from CC and the grid digits --------------------------
 //
-// regionNumberSync (one NFA per orthogonally-adjacent cell pair): whenever
-// two neighbours share a CC label -- i.e. are proven co-regional -- they
-// must share the same RN. Chaos Construction regions are connected, so
-// applying this to every adjacent pair propagates a single RN value across
-// each whole region.
+// regionNumberByLabel (nine NFAs, one per CC label 1-9): scans
+// [CC(c), digit(c), RN(c)] in row-major order with no assumption on CC label
+// order (ChaosConstruction seeds priority anchors, so labels 1-3 need not
+// first appear before higher labels). For a given label, the first cell
+// carrying it in row-major order is that region's top-left cell: it pins
+// rn = digit and requires RN === rn. Every later cell with that label must
+// also carry RN === rn. Because every label names one region, this both pins
+// each region's number and propagates it across all nine cells of the region.
 //
-// topLeftPins (one NFA over the whole grid, row-major order): tracks the
-// highest CC label seen so far while scanning top row left-to-right, then
-// the next row, and so on. A cell whose CC label exceeds that running
-// maximum is -- by the solver's canonical first-occurrence-order labelling
-// of Chaos Construction regions -- the first such cell in row-major order,
-// i.e. exactly the rule's "leftmost cell in the highest row" of its region.
-// At such a cell RN is pinned to equal the grid digit; every other cell is
-// left unconstrained here (regionNumberSync propagates the pinned value to
-// it instead).
+// R1C1 is always the top-left cell of its region, so digit(R1C1) === RN(R1C1)
+// directly via SameValues.
 
-const regionNumberSyncSpec = NFA.encodeSpec({
-  // Reads [CC(a), RN(a), CC(b), RN(b)] for one adjacent pair (a, b).
-  startState: { phase: 0 },
+const regionNumberByLabelSpec = (label) => NFA.encodeSpec({
+  startState: { phase: 'cc', rn: 0 },
   transition(state, value) {
-    switch (state.phase) {
-      case 0: return { phase: 1, ccA: value };
-      case 1: return { phase: 2, ccA: state.ccA, rnA: value };
-      case 2: return { phase: 3, ccA: state.ccA, rnA: state.rnA, ccB: value };
-      case 3:
-        if (state.ccA === state.ccB && state.rnA !== value) return undefined;
-        return { phase: 0 };
-    }
-  },
-  accept: (state) => state.phase === 0,
-}, 9);
-
-const adjacentPairs = graph.cells().flatMap(cell => {
-  const right = graph.step(cell, 0, 1);
-  const down = graph.step(cell, 1, 0);
-  return [right, down].filter(Boolean).map(nb => [cell, nb]);
-});
-
-const regionNumberSync = adjacentPairs.map(([a, b]) =>
-  new NFA(regionNumberSyncSpec, 'RegionNumberSync',
-    cc.at(a), rn.at(a), cc.at(b), rn.at(b)));
-
-const topLeftPinSpec = NFA.encodeSpec({
-  // Reads [CC(1), value(1), RN(1), CC(2), value(2), RN(2), ...] for every
-  // grid cell in row-major order.
-  startState: { phase: 0, maxSeen: 0 },
-  transition(state, value) {
-    switch (state.phase) {
-      case 0: {
-        const isTopLeft = value > state.maxSeen;
-        return { phase: 1, maxSeen: Math.max(state.maxSeen, value), isTopLeft };
+    if (state.phase === 'cc') {
+      if (value === label) {
+        return state.rn === 0
+          ? { phase: 'first_dig', rn: 0 }
+          : { phase: 'hit_dig', rn: state.rn };
       }
-      case 1:
-        return {
-          phase: 2, maxSeen: state.maxSeen, isTopLeft: state.isTopLeft,
-          digit: value,
-        };
-      case 2:
-        if (state.isTopLeft && value !== state.digit) return undefined;
-        return { phase: 0, maxSeen: state.maxSeen };
+      return { phase: 'skip_dig', rn: state.rn };
     }
+    if (state.phase === 'first_dig') {
+      return { phase: 'first_rn', rn: value };
+    }
+    if (state.phase === 'first_rn') {
+      if (value !== state.rn) return undefined;
+      return { phase: 'cc', rn: state.rn };
+    }
+    if (state.phase === 'hit_dig') {
+      return { phase: 'hit_rn', rn: state.rn };
+    }
+    if (state.phase === 'hit_rn') {
+      if (value !== state.rn) return undefined;
+      return { phase: 'cc', rn: state.rn };
+    }
+    if (state.phase === 'skip_dig') {
+      return { phase: 'skip_rn', rn: state.rn };
+    }
+    // phase === 'skip_rn'
+    return { phase: 'cc', rn: state.rn };
   },
-  accept: (state) => state.phase === 0,
+  accept: (state) => state.phase === 'cc' && state.rn !== 0,
 }, 9);
 
 const rowMajorTriples = graph.cells().flatMap(cell => [cc.at(cell), cell, rn.at(cell)]);
-const topLeftPins = new NFA(topLeftPinSpec, 'TopLeftPins', ...rowMajorTriples);
+const regionNumbers = Array.from({ length: 9 }, (_, i) =>
+  new NFA(regionNumberByLabelSpec(i + 1), `RegionNumberL${i + 1}`, ...rowMajorTriples));
+
+const r1c1Pin = new SameValues(2, 'R1C1', rn.at('R1C1'));
 
 // All nine region numbers differ: equivalently (RN is constant across each
 // 9-cell region, and there are nine regions) every digit 1-9 appears in the
@@ -128,22 +112,22 @@ const ARROWS = [
 ];
 
 // Reads [digit(control), RN(control), RN(target_1), RN(target_2), ...],
-// where target_v is the cell v steps away along the arrow. Only the target
-// at the position matching the control digit is constrained (to
-// RN(control) + 1); a digit whose target would fall off the grid has no
-// target token at all and is therefore left unconstrained by this NFA.
+// where target_v is the cell v steps away along the arrow. The target at
+// position matching the control digit must exist on the grid and carry
+// RN(control) + 1 (so RN(control) <= 8 and digit(control) <= targets.length).
 const arrowStepSpec = NFA.encodeSpec({
   startState: { phase: 0 },
   transition(state, value) {
     if (state.phase === 0) return { phase: 1, distance: value };
     if (state.phase === 1) {
+      if (value >= 9) return undefined;
       return { phase: 2, distance: state.distance, base: value, pos: 0 };
     }
     const pos = state.pos + 1;
     if (pos === state.distance && value !== state.base + 1) return undefined;
     return { phase: 2, distance: state.distance, base: state.base, pos };
   },
-  accept: (state) => state.phase !== 0,
+  accept: (state) => state.phase === 2 && state.pos >= state.distance,
   // Longest sequence is [digit, RN, RN_1, ..., RN_8] = 10 tokens (max
   // in-grid step count from a corner is 8).
   maxDepth: 10,
@@ -166,8 +150,8 @@ return [
   new NoBoxes(),
   new ChaosConstruction(),
   rn.toVar('regionNumber'),
-  ...regionNumberSync,
-  topLeftPins,
+  r1c1Pin,
+  ...regionNumbers,
   distinctRegionNumbers,
   ...arrowConstraints,
 ];
